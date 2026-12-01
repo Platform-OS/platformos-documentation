@@ -1,0 +1,63 @@
+---
+converter: markdown
+metadata:
+  title: What is a Private Stack?
+  description: A private stack is a dedicated platformOS environment reserved for a single client, deployed in the cloud region of their choice.
+---
+
+A **private stack** is a dedicated platformOS environment reserved for a single client. It runs the same platformOS as the shared platform, with the same features, APIs and tooling, but none of its infrastructure is shared with other clients. Like the shared platform, a private stack is **multi-tenant by default**: it hosts many of your instances, not just one.
+
+## What is dedicated to you
+
+On a private stack, the following are reserved for your organization:
+
+* **Kubernetes cluster and network:** application servers, background workers and the ingress layer run in a cluster that hosts only your instances.
+* **Databases:** a dedicated PostgreSQL cluster with a primary instance, read replicas and automatic failover.
+* **Search:** a dedicated search cluster.
+* **Secrets store:** the credentials your stack uses, such as its email provider key, are kept in a secrets store that belongs to your stack.
+* **File storage and backups:** uploads, assets and backups are stored in buckets dedicated to your stack.
+
+Instances on a private stack are created and managed in the **Partner Portal**. One Partner Portal manages multiple private stacks, so your team works with instances on all of them from one place.
+
+## Multi-tenant by default
+
+"Private" means that the stack is reserved for your organization, not that it runs a single application. Every private stack is **multi-tenant by default**:
+
+* It hosts **any number of your instances**, for example production, staging and per-customer instances, without extra infrastructure for each one.
+* Each instance is **isolated from the others at the application level**, exactly as on the shared platform: its own data, files, configuration, domains and integrations.
+* Instances on the stack **share its capacity**: application servers and background workers scale automatically, and databases and search are sized for the combined load of all your instances.
+
+{%- capture content -%}Adding an instance to your private stack does not require a new stack. Create it in the Partner Portal, and it runs on the same dedicated infrastructure as your other instances.{%- endcapture -%}
+{%- include 'alert/important', content: content -%}
+
+## Shared platform and private stack compared
+
+| | Shared platform | Private stack |
+|---|---|---|
+| Infrastructure | Shared with other clients | Reserved for one client |
+| Tenancy | Multi-tenant: instances of many clients | Multi-tenant by default: any number of your own instances |
+| Cloud region | platformOS regions | The region you choose, for example to keep data in your country |
+| Cloud provider | Amazon Web Services (AWS) | Oracle Cloud Infrastructure (OCI) by default, or another major provider when required by contract |
+| File storage | Amazon S3 | Cloudflare R2 by default |
+| Third-party credentials | platformOS accounts | Your own accounts, for example your own [Twilio account for SMS](/private-stack/configuration/sending-sms) |
+| Backup schedule and retention | Platform defaults | Agreed per engagement |
+| Web application firewall | AWS WAF with the platformOS rule set, enabled for all instances | Configured per stack: for example, Cloudflare WAF for hostnames proxied through Cloudflare, and custom rule sets, including your own, at the stack's Traefik ingress, which apply to all traffic |
+
+## When to choose a private stack
+
+A private stack is a good fit when you need:
+
+* **Data residency:** your data must stay in a specific country or region.
+* **Isolation:** your security or compliance requirements, or your customers' contracts, call for infrastructure that is not shared with other organizations.
+* **Predictable capacity:** your workload is large or spiky enough that you want capacity reserved for your instances alone.
+* **Your own provider accounts:** email, SMS and other services should be billed to, and auditable in, your own accounts.
+
+## Security, compliance and recovery
+
+Private stacks are operated under the same information security program as the shared platform, and you can rely on its controls for the hosting and infrastructure layer:
+
+* [Trust and Compliance](/developer-guide/about-platformos/trust-and-compliance): ISO 27001 certification and SOC 2 audits.
+* [Security and Disaster Recovery](/developer-guide/about-platformos/security-drp): network protection, encryption, high availability, and recovery objectives. Backup schedule and retention for a private stack are agreed per engagement.
+
+{%- capture content -%}To discuss a private stack for your organization, <a href="/contact">contact the platformOS team</a>.{%- endcapture -%}
+{%- include 'alert/tip', content: content -%}
