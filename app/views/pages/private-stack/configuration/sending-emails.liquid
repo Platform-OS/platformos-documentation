@@ -53,7 +53,22 @@ Also tell the platformOS team which address the Partner Portal should send its o
 ### Account requirements
 
 * **A paid plan** with enough monthly volume for all instances on the stack. The free plan has a low daily limit that is shared by all instances.
-* **For a Partner Portal account:** a plan that supports **subusers**, and at least one IP address in your account. The Partner Portal assigns each new subuser the first IP address of your account.
+* **For a Partner Portal account:** a plan that supports **subusers**, which means a **Pro** or **Premier** Email API plan, and at least one IP address in your account. The Partner Portal assigns each new subuser the first IP address of your account.
+
+### SendGrid limits to plan for
+
+SendGrid applies limits to your account that platformOS cannot change. Check them before you go live, and again as the number of instances or the email volume on your stacks grows. Requests to raise them go to SendGrid, not to the platformOS team, and can take some time, so plan ahead.
+
+| Limit | Default | When it matters | How to raise it |
+|---|---|---|---|
+| **Number of subusers** | Up to **15** on Pro and Premier plans. Accounts on other plans have no subusers. | **Partner Portal account:** every instance with SendGrid enabled uses one subuser, so by default you can enable SendGrid on at most 15 instances, across all your private stacks. Subusers you no longer use still count until you delete them in SendGrid. | Open a ticket with [SendGrid Support](https://support.sendgrid.com) and ask for a higher subuser limit. See [Subusers](https://www.twilio.com/docs/sendgrid/ui/account-and-settings/subusers) and [Cannot create new subuser: "You have reached your subuser limit"](https://support.sendgrid.com/hc/en-us/articles/50626567573147-Cannot-Create-New-SendGrid-Subuser-You-have-reached-your-subuser-limit-Error). |
+| **Monthly email volume** | Set by your plan. | **All setups:** with a stack account, all instances on the stack share one quota. When it runs out, SendGrid stops accepting emails from every instance until the next billing period or a plan upgrade. | Change the plan in the SendGrid console, under **Settings > Account Details > Your Products > Change Plan**. See [Billing](https://www.twilio.com/docs/sendgrid/ui/account-and-settings/billing). |
+| **Dedicated IP addresses** | One dedicated IP address on Pro plans. Free and Essentials plans send from shared IP addresses. | **Partner Portal account:** all subusers share the first IP address of your account, so they also share its sending reputation. Large volumes need more than one IP address. SendGrid recommends at least two once you send 250,000 emails a month. | Add IP addresses in the SendGrid console, under **Settings > IP Addresses**. You can add one per month in the console; for more, contact SendGrid Support. See [Dedicated IP Addresses](https://www.twilio.com/docs/sendgrid/ui/account-and-settings/dedicated-ip-addresses). |
+| **IP warmup** | A new dedicated IP address, or one that has not sent for more than 30 days, must be warmed up. With automated warmup, SendGrid limits how many emails it sends each hour, starting at 20. | **All setups:** right after you switch to a new account or IP address, emails above the warmup limit may be delayed. | Start sending from a new IP address before go-live, or keep a warm IP address in the account. See [Warming Up an IP Address](https://www.twilio.com/docs/sendgrid/concepts/reputation/warm-up-ip-addresses). |
+| **API rate limits** | Set by SendGrid for each API endpoint. Requests above the limit are rejected with HTTP `429`. | Rarely, when instances send large bursts of emails at once. | See [Rate Limits](https://www.twilio.com/docs/sendgrid/api-reference/how-to-use-the-sendgrid-v3-api/rate-limits). Contact SendGrid Support if your volume requires more. |
+
+{%- capture content -%}When you reach the subuser limit, enabling SendGrid on another instance in the Partner Portal fails, and the person who enabled it receives an email with the SendGrid error `You have reached your subuser limit`. The instance keeps sending through the stack account, if one is configured. To avoid this, ask SendGrid to raise the limit before you create more than 15 instances that need their own subuser, or delete subusers of instances you no longer use.{%- endcapture -%}
+{%- include 'alert/important', content: content -%}
 
 ## How it works
 
