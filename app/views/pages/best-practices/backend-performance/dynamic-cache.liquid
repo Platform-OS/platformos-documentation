@@ -40,10 +40,13 @@ Default: full page URL with query params. For example https://example.com?my_arg
 
 ### expire
 
-Number of seconds since cache creation after which it will not be taked into consideration when requested again.
+Number of seconds since cache creation after which it will not be taken into consideration when requested again.
 
-If it is set to 0 and `key` is set, the cache will never expire by itself (updating the file would invalidate the cache though).
-If `key` is blank and `expire` is 0, the page won't be cached at all.
+* A positive number caches the page for that many seconds.
+* If it is set to 0 (or a negative number, or left out) and `key` is set, the cache will never expire by itself: the page stays cached until the page or the application is updated (or until the cache needs the space for newer entries).
+* If `key` is blank and `expire` is 0, negative or left out, the page won't be cached at all.
+
+Note that this differs from `expire` in the {% raw %}`{% cache %}`{% endraw %} [tag](/api-reference/liquid/platformos-tags#cache), where 0 means the block is not cached.
 
 If you update a page either by sync or deploy, it will invalidate cache, no matter if the expiration time has passed or not.
 
