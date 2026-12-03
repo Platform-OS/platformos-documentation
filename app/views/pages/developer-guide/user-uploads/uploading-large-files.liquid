@@ -1,0 +1,161 @@
+---
+converter: markdown
+metadata:
+  title: Uploading Large Files (up to 5 GiB)
+  description: Upload files bigger than 100 MB straight to storage with a presigned PUT from property_upload_presigned_url
+---
+
+The [standard direct upload](/developer-guide/user-uploads/user-uploads) posts a form with the file to storage, which carries files up to 100 MB. For bigger files, up to 5 GiB, `property_upload_presigned_url` can sign a PUT of one file instead: the browser sends the file as the raw request body, straight to storage.
+
+A file uploaded this way is stored and served like a form upload. It gets the property's access level, content disposition, caching and image versions, and you store its URL in the record the same way.
+
+{% include 'alert/important', content: 'Presigned PUT is available on Instances whose files are stored in Cloudflare R2. Elsewhere the mutation returns the error `upload_method: put is available only where files are stored in Cloudflare R2`; use the form upload there.' %}
+
+## How it differs from the form upload
+
+|                      | Form upload (default) | Presigned PUT |
+|----------------------|-----------------------|---------------|
+| Request              | `multipart/form-data` POST of `upload_url_payload` and the file | PUT of the file alone, with the headers in `upload_headers` |
+| Largest file         | 100 MB | 5 GiB, within the property's size limit |
+| File name, size and type | Taken from the uploaded file | Declared when you presign, and signed: the upload must match them exactly |
+| Value to store       | The file URL from the upload response | `access_url`, returned by the mutation |
+
+## Step 1: Allow the size
+
+The property's size limit applies to a PUT too. Without a `content_length` option, files up to 100 MB are accepted, so set one for large files. Like the other size options, it is in kilobytes (1 KB = 1024 bytes), so 5 GiB is `5242880`:
+
+```yaml
+name: video
+properties:
+  - name: file
+    type: upload
+    options:
+      content_length:
+        lte: 2097152 # 2 GiB
+      content_disposition: attachment
+```
+
+You can also set the range for a single presign with `presign_url: { content_length: { lte: ... } }`. A file above 5 GiB can't be signed, whatever the limit.
+
+## Step 2: Presign the PUT
+
+Pass `upload_method: put` and describe the file the user picked in `file`. Its `size` is a `BigInt`, because files over 2 GB don't fit in a GraphQL `Int`:
+
+```graphql
+mutation presign_video($name: String!, $size: BigInt!, $type: String!) {
+  presign: property_upload_presigned_url(
+    table: "video"
+    property_name: "file"
+    upload_method: put
+    file: { name: $name, size: $size, type: $type }
+  ) {
+    upload_url
+    upload_headers
+    access_url
+  }
+}
+```
+
+The mutation returns:
+
+* `upload_url`: the URL to PUT the file to. It accepts only the file it was signed for.
+* `upload_headers`: the headers to send with the PUT, exactly as given.
+* `access_url`: the URL of the file once it is uploaded. Store it in the upload property (Step 4).
+
+The browser needs these for a file only it knows about, so expose the mutation through a page, and let only users who may upload call it. For example, save the mutation as `app/graphql/video/presign.graphql` and add `app/views/pages/api/videos/presign.liquid`:
+
+{% raw %}
+```liquid
+---
+slug: api/videos/presign
+method: post
+format: json
+---
+{% liquid
+  if context.current_user == blank
+    response_status 401
+    echo '{"errors":[{"message":"Sign in to upload"}]}'
+  else
+    graphql g = 'video/presign', name: context.params.name, size: context.params.size, type: context.params.type
+    echo g | json
+  endif
+%}
+```
+{% endraw %}
+
+## Step 3: Upload the file
+
+Call the page, then PUT the file to `upload_url` with every header in `upload_headers`. This example uses `XMLHttpRequest` because it reports upload progress. The page that runs it must render the CSRF token, for example as {% raw %}`<meta name="csrf-token" content="{{ context.authenticity_token }}">`{% endraw %}:
+
+```js
+async function uploadLargeFile(file, onProgress) {
+  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const response = await fetch('/api/videos/presign.json', {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'XMLHttpRequest' },
+    body: new URLSearchParams({
+      name: file.name,
+      size: String(file.size),
+      type: file.type || 'application/octet-stream',
+    }),
+  });
+  const result = await response.json();
+  if (result.errors) throw new Error(result.errors.map((e) => e.message).join('; '));
+  const { upload_url, upload_headers, access_url } = result.presign;
+
+  await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', upload_url);
+    for (const [name, value] of Object.entries(upload_headers)) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = (event) => onProgress && onProgress(event.loaded, event.total);
+    xhr.onload = () => (xhr.status === 200 ? resolve() : reject(new Error(`Upload refused (${xhr.status})`)));
+    xhr.onerror = () => reject(new Error('Upload failed or was refused by storage'));
+    xhr.send(file);
+  });
+
+  return access_url;
+}
+```
+
+The browser sends `Content-Length` itself, from the size of the file, so it is not in `upload_headers`. A client that isn't a browser, such as a Node.js script, must send `Content-Length` equal to `file.size` along with the headers, also when it streams the file.
+
+## Step 4: Save the URL to the database
+
+Store `access_url` in the upload property, the same way as the URL of a form upload:
+
+```graphql
+mutation save_video($url: String!) {
+  record_create(record: { table: "video", properties: [{ name: "file", value: $url }] }) {
+    id
+  }
+}
+```
+
+From then on the file behaves like any other upload. `property_upload` returns its URL and, for images, the URLs of its versions. A private file can't be read through `access_url` itself: read it through `property_upload` with `expires_in`.
+
+## What is checked
+
+When you presign, a GraphQL error is returned and nothing is signed if:
+
+* `file.name` is empty, longer than 255 bytes, contains `/`, `\` or control characters, or is `.` or `..`. The name becomes the last part of the file's path, after a random directory, and appears in `access_url`.
+* `file.size` isn't a whole number of bytes, or is outside the allowed range (Step 1), for example: `file.size 2097152 is outside the allowed range of 0 to 1048576 bytes`.
+* `file.type` isn't a content type such as `video/mp4`, or doesn't match `presign_url.content_type` when you give one.
+* `file.type` is a type a browser runs scripts from when it opens the file: `text/html`, `application/xhtml+xml`, `image/svg+xml`, `text/xml` or `application/xml`. These are refused unless `presign_url.content_type.value` names exactly that type.
+* `include_content_type` is passed: a PUT always signs `file.type`.
+
+When you upload, storage refuses the PUT, and stores nothing, if:
+
+* the body is not exactly `file.size` bytes;
+* a header from `upload_headers` is missing or changed, or an extra `x-amz-*` header is sent;
+* the upload starts more than 15 minutes after the URL was issued. An upload that is still running at that point is not cut off.
+
+{% include 'alert/important', content: "A refused upload reaches the browser as a network error (`XMLHttpRequest` status 0, or a rejected `fetch`), not as a 403: storage error responses carry no CORS headers, so the page can't read the reason. If an upload fails at once, compare the headers you send with `upload_headers` and the body size with `file.size`. To try again, presign again." %}
+
+## Content Security Policy
+
+If your pages set a Content-Security-Policy, its `connect-src` must allow the host of `upload_url`, for example `https://*.r2.cloudflarestorage.com`.
+
+## Limits
+
+* **5 GiB per file.** That is the most storage accepts in a single PUT. Bigger files can't be uploaded this way.
+* **No resume.** If the connection drops, presign again and upload the file from the start.
