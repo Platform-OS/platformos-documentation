@@ -58,7 +58,7 @@ mutation presign_video($name: String!, $size: BigInt!, $type: String!) {
 
 The mutation returns:
 
-* `upload_url`: the URL to PUT the file to. It accepts only the file it was signed for.
+* `upload_url`: the URL to PUT the file to. It accepts only a body of `file.size` bytes sent with the headers in `upload_headers`. Until it expires, it can be used more than once, and each PUT replaces the file.
 * `upload_headers`: the headers to send with the PUT, exactly as given.
 * `access_url`: the URL of the file once it is uploaded. Store it in the upload property (Step 4).
 
@@ -76,12 +76,18 @@ format: json
     response_status 401
     echo '{"errors":[{"message":"Sign in to upload"}]}'
   else
-    graphql g = 'video/presign', name: context.params.name, size: context.params.size, type: context.params.type
+    try
+      graphql g = 'video/presign', name: context.params.name, size: context.params.size, type: context.params.type
+    catch error
+      response_status 422
+    endtry
     echo g | json
   endif
 %}
 ```
 {% endraw %}
+
+With [`liquid_raise_mode`](/developer-guide/platformos-workflow/directory-structure/config) on, the default, the `graphql` tag raises an error when the mutation refuses the file, and the page would return a 500 error page. The `try` block catches it: `g` still holds the result, `errors` included, so the page returns the reason as JSON with status 422.
 
 ## Step 3: Upload the file
 
@@ -140,8 +146,8 @@ When you presign, a GraphQL error is returned and nothing is signed if:
 * `file.name` is empty, longer than 255 bytes, contains `/`, `\` or control characters, or is `.` or `..`. The name becomes the last part of the file's path, after a random directory, and appears in `access_url`.
 * `file.size` isn't a whole number of bytes, or is outside the allowed range (Step 1), for example: `file.size 2097152 is outside the allowed range of 0 to 1048576 bytes`.
 * `file.type` isn't a content type such as `video/mp4`, or doesn't match `presign_url.content_type` when you give one.
-* `file.type` is a type a browser runs scripts from when it opens the file: `text/html`, `application/xhtml+xml`, `image/svg+xml`, `text/xml` or `application/xml`. These are refused unless `presign_url.content_type.value` names exactly that type.
-* `include_content_type` is passed: a PUT always signs `file.type`.
+* `file.type` is a type a browser runs scripts from when it opens the file: `text/html`, `application/xhtml+xml`, `image/svg+xml`, `text/xml` or `application/xml`. These are refused unless `presign_url.content_type` names exactly that type, for example `presign_url: { content_type: { value: "image/svg+xml" } }`.
+* `include_content_type` is `true`: a PUT always signs `file.type`.
 
 When you upload, storage refuses the PUT, and stores nothing, if:
 
