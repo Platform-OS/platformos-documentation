@@ -11,6 +11,8 @@ metadata:
 
 <h4 class="release-note release-note__new">NEW</h4>
 
+* **Upload files up to 5 GiB with a presigned PUT** (2026-12-02): [`property_upload_presigned_url`](/developer-guide/user-uploads/uploading-large-files) takes `upload_method: put` and `file: { name, size, type }`, and then signs a PUT of that one file straight to storage, returning `upload_url`, `upload_headers` and `access_url`. The form upload carries files up to 100 MB; a PUT carries up to 5 GiB, within the property's size limit (100 MB unless `content_length` sets one). Available on Instances whose files are stored in Cloudflare R2.
+
 <h4 class="release-note release-note__improved">IMPROVED</h4>
 
 * **`extract_url_params` puts unmatched query parameters into an exploded query variable** (2026-12-02): With a template such as `/search/{foo}{?a,b,other*}` and the URL `/search/x?b=2&z=1`, the result now contains `"other" => { "z" => "1" }`, as RFC 6570 describes. Previously `z` was returned at the top level and `other` was empty. Templates without an exploded query variable (`{?name*}`) return the same result as before. If your code reads unmatched query parameters from the top level of the result, read them from the exploded variable instead.
