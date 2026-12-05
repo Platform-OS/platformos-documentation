@@ -21,6 +21,19 @@ If your work takes longer, split it into smaller jobs, for example one job per b
 
 An API call made from a background job has a timeout of 8 seconds by default. You can raise it to up to 180 seconds with the `timeout` option of the API call.
 
+A call made while a page or form is being rendered gets much less time than that, and raising its `timeout` option does not help: the request is cut off after about 18 seconds whatever you ask for. `api_call_send` raises on a timeout rather than returning a status, so a call that runs over this limit becomes a `500` on the page the visitor is looking at unless you catch it. This is the main reason to move a slow third-party call into a background job: the same call that cannot finish during a web request has up to 180 seconds in a job.
+
+## How many jobs run at once
+
+Scheduling many jobs at the same time does not run them all at the same time. Each queue runs a limited number of jobs concurrently and the rest wait for a free slot, in the order they were scheduled. A burst of jobs therefore finishes in waves, and what limits the burst is how many run at once, not how long each one takes.
+
+Two consequences worth knowing:
+
+* **The maximum run time starts when the job starts, not when you scheduled it.** A job that waits for a free slot is not penalised for waiting: it still gets the full run time of its priority once it begins.
+* **Jobs waiting for a slot are not listed as scheduled.** In `admin_background_jobs`, `SCHEDULED` means a job has a future `run_at` — a job that is merely waiting its turn appears in no state at all, so you cannot read the depth of a queue from there. If you need to know how much work is outstanding, record it yourself, for example as a status on the records the jobs process.
+
+If a burst needs to finish faster than the queue drains it, do less work per job rather than scheduling more jobs.
+
 ## Payload size
 
 Everything you pass to a job is stored until the job runs, and has to be read back to run it. Keep the payload below `100KB`. Pass IDs, not whole records or result sets, and let the job load the data it needs.
