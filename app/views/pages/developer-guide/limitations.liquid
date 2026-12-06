@@ -74,6 +74,8 @@ In some cases, the best solution is to rewrite the query. When this happens, we 
 
 As for the limits, the size of values in one Record cannot exceed 255MB. There is virtually no hard limit of the size of your database in total.
 
+PostgreSQL text cannot contain the null byte (`\u0000`), so a stored value can never include one. A GraphQL query that receives a string argument containing a null byte fails with the error `Invalid argument: string contains null byte (\u0000)`. This happens most often when you pass request input straight into a filter, for example a `contains` filter fed from a URL parameter such as `?q=foo%00bar`. The error is handled like any other GraphQL error: with the {% raw %}`{% graphql %}`{% endraw %} tag it is reported in the result's `errors` key, and with [`liquid_raise_mode`](/developer-guide/platformos-workflow/directory-structure/config) enabled (the default) it raises a Liquid error, which you can catch with {% raw %}`{% try %}`{% endraw %}. Because such a value can never match a stored record, you can also strip null bytes from user input before you pass it to the query.
+
 ### GraphQL
 
 We currently do not put any restrictions in terms of the GraphQL complexity. We rely on you to be aware of the implications of using expensive operators and building complex queries. We are planning on improving [platformos-check](https://github.com/Platform-OS/platformos-tools) (which is used by [platformOS Visual Studio extension](https://marketplace.visualstudio.com/items?itemName=platformOS.platformos-check-vscode)) with GraphQL static analysis and warnings about potential performance problems with the larger dataset.
