@@ -13,9 +13,9 @@ slug: release-notes/03-DEC-26
 <h4 class="release-note release-note__new">NEW</h4>
 
 * **Upload files up to 5 GiB with a presigned PUT**: [`property_upload_presigned_url`](/developer-guide/user-uploads/uploading-large-files) takes `upload_method: put` and `file: { name, size, type }`, and then signs a PUT of that one file straight to storage, returning `upload_url`, `upload_headers` and `access_url`. The form upload carries files up to 100 MB; a PUT carries up to 5 GiB, within the property's size limit (100 MB unless `content_length` sets one). Available on Instances whose files are stored in Cloudflare R2.
-  <br>_Deployed to: Production (private stacks), Staging (private stacks)._
+  <br>_Deployed to: Production (private stacks)._
 
 <h4 class="release-note release-note__fixed">FIXED</h4>
 
 * **A page with a [`dynamic_cache`](/best-practices/backend-performance/dynamic-cache) `key` and an `expire` of 0 is cached again, as documented**: Previously the cache write for such a page failed on every request, so the page was never cached. It is now cached with no time limit, until the page or the application is updated. A negative `expire` with a `key` works the same way (it used to cache the page for the cache store's default time). Without a `key`, an `expire` of 0 or below still means the page is not cached.
-  <br>_Deployed to: Production (private stacks), Staging (shared stack), Staging (private stacks)._
+  <br>_Deployed to: Production (private stacks)._
