@@ -1,0 +1,15 @@
+---
+converter: markdown
+metadata:
+  title: extract_url_params puts unmatched query parameters into the exploded query variable
+  description: December 2, 2026 — version 21.0.0
+  skip_contribute_button: true
+  last_edit: false
+slug: release-notes/02-DEC-26
+---
+
+#### {{ page.metadata.description }}
+
+<h4 class="release-note release-note__improved">IMPROVED</h4>
+
+* **`extract_url_params` puts unmatched query parameters into an exploded query variable**: With a template such as `/search/{foo}{?a,b,other*}` and the URL `/search/x?b=2&z=1`, the result now contains `"other" => { "z" => "1" }`, as RFC 6570 describes. Previously `z` was returned at the top level and `other` was empty. Templates without an exploded query variable (`{?name*}`) return the same result as before. If your code reads unmatched query parameters from the top level of the result, read them from the exploded variable instead.
