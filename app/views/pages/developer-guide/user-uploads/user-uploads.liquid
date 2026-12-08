@@ -28,7 +28,7 @@ Direct upload to storage is a way for developers to deliver a faster experience 
   When files are processed and forwarded by the application server, you want to keep them as small as possible, again, to mitigate attack vector and queue size. Direct upload is constrained only by the limits of the storage provider, plus any maximum file size you configure on the property. platformOS stores files in S3-compatible object storage, and the limits depend on the provider used by the stack hosting your Instance. For example:
 
   * [Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html): up to **5 GB** in a single upload, and up to **50 TB** per object with multipart upload.
-  * [Cloudflare R2](https://developers.cloudflare.com/r2/platform/limits/): up to **5 GiB** in a single upload, and about **5 TiB** per object with multipart upload.
+  * [Cloudflare R2](https://developers.cloudflare.com/r2/platform/limits/): up to **4.995 GiB** (5 MiB less than 5 GiB) in a single upload, and about **5 TiB** per object with multipart upload.
 
   Uploads routed through a [Cloudflare Worker](https://developers.cloudflare.com/workers/platform/limits/) are also subject to the request body limit of the Cloudflare plan, from 100 MB up to 5 GB. On Instances whose files are stored in Cloudflare R2, the form upload described below goes through such a Worker and carries files up to 100 MB; for bigger files, up to 5 GiB, use a [presigned PUT](/developer-guide/user-uploads/uploading-large-files). For download, there is no limit - as long as you can upload a file, you can download it.
 

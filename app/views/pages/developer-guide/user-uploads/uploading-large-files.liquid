@@ -1,11 +1,11 @@
 ---
 converter: markdown
 metadata:
-  title: Uploading Large Files (up to 5 GiB)
+  title: Uploading Large Files (up to 4.995 GiB)
   description: Upload files bigger than 100 MB straight to storage with a presigned PUT from property_upload_presigned_url
 ---
 
-The [standard direct upload](/developer-guide/user-uploads/user-uploads) posts a form with the file to storage, which carries files up to 100 MB. For bigger files, up to 5 GiB, `property_upload_presigned_url` can sign a PUT of one file instead: the browser sends the file as the raw request body, straight to storage.
+The [standard direct upload](/developer-guide/user-uploads/user-uploads) posts a form with the file to storage, which carries files up to 100 MB. For bigger files, up to 4.995 GiB (5,363,466,240 bytes), `property_upload_presigned_url` can sign a PUT of one file instead: the browser sends the file as the raw request body, straight to storage.
 
 A file uploaded this way is stored and served like a form upload. It gets the property's access level, content disposition, caching and image versions, and you store its URL in the record the same way.
 
@@ -16,13 +16,13 @@ A file uploaded this way is stored and served like a form upload. It gets the pr
 |                      | Form upload (default) | Presigned PUT |
 |----------------------|-----------------------|---------------|
 | Request              | `multipart/form-data` POST of `upload_url_payload` and the file | PUT of the file alone, with the headers in `upload_headers` |
-| Largest file         | 100 MB | 5 GiB, within the property's size limit |
+| Largest file         | 100 MB | 4.995 GiB (5,363,466,240 bytes), within the property's size limit |
 | File name, size and type | Taken from the uploaded file | Declared when you presign, and signed: the upload must match them exactly |
 | Value to store       | The file URL from the upload response | `access_url`, returned by the mutation |
 
 ## Step 1: Allow the size
 
-The property's size limit applies to a PUT too. Without a `content_length` option, files up to 100 MB are accepted, so set one for large files. Like the other size options, it is in kilobytes (1 KB = 1024 bytes), so 5 GiB is `5242880`:
+The property's size limit applies to a PUT too. Without a `content_length` option, files up to 100 MB are accepted, so set one for large files. Like the other size options, it is in kilobytes (1 KB = 1024 bytes), so the largest file a PUT can take, 5,363,466,240 bytes, is `5237760`:
 
 ```yaml
 name: video
@@ -35,7 +35,7 @@ properties:
       content_disposition: attachment
 ```
 
-You can also set the range for a single presign with `presign_url: { content_length: { lte: ... } }`. A file above 5 GiB can't be signed, whatever the limit.
+You can also set the range for a single presign with `presign_url: { content_length: { lte: ... } }`. A file above 5,363,466,240 bytes can't be signed, whatever the limit.
 
 ## Step 2: Presign the PUT
 
@@ -163,5 +163,5 @@ If your pages set a Content-Security-Policy, its `connect-src` must allow the ho
 
 ## Limits
 
-* **5 GiB per file.** That is the most storage accepts in a single PUT. Bigger files can't be uploaded this way.
+* **4.995 GiB (5,363,466,240 bytes) per file.** That is 5 MiB less than 5 GiB, the most [Cloudflare R2](https://developers.cloudflare.com/r2/platform/limits/) accepts in a single PUT. Bigger files can't be uploaded this way.
 * **No resume.** If the connection drops, presign again and upload the file from the start.
