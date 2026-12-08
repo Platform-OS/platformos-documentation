@@ -16,10 +16,10 @@ jobs:
       MPKIT_EMAIL: ${{ secrets.MPKIT_EMAIL }}
       MPKIT_TOKEN: ${{ secrets.MPKIT_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
       - name: Install npm dependencies
         run: npm ci
       - name: Build assets
@@ -27,7 +27,7 @@ jobs:
       - name: Build graphql docs
         run: npm run build:graphql
       - name: Deploy to staging
-        run: npx @platformos/pos-cli deploy
+        run: npx @platformos/pos-cli@6 deploy
 
   test_staging:
     needs: deploy_staging
@@ -37,12 +37,12 @@ jobs:
     env:
       MPKIT_URL: ${{ secrets.MPKIT_URL_STAGING }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # codeceptjs 4.2 needs Node >= 22.12; on Node 20 npm falls back to 4.1.0,
           # whose custom locators ($lastEdit) do not find elements that are on the page.
-          node-version: '22'
+          node-version: '26'
       - name: Install test framework
         run: npm i codeceptjs@4.2.0 @codeceptjs/configure@4.0.0-beta.4 puppeteer@25.12.0
       - name: Warm up staging
@@ -63,10 +63,10 @@ jobs:
       MPKIT_EMAIL: ${{ secrets.MPKIT_EMAIL }}
       MPKIT_TOKEN: ${{ secrets.MPKIT_TOKEN_PROD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
       - name: Install npm dependencies
         run: npm ci
       - name: Build assets
@@ -74,7 +74,7 @@ jobs:
       - name: Build graphql docs
         run: npm run build:graphql
       - name: Deploy production
-        run: npx @platformos/pos-cli deploy
+        run: npx @platformos/pos-cli@6 deploy
       - name: Warm cache
         run: time curl $MPKIT_URL >> /dev/null
       - run: time curl $MPKIT_URL >> /dev/null
@@ -91,9 +91,9 @@ jobs:
   #     MPKIT_URL: ${{ secrets.MPKIT_URL_PRODUCTION }}
   #     LHCI_GITHUB_APP_TOKEN: ${{ secrets.LHCI_GITHUB_APP_TOKEN }}
   #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: actions/setup-node@v4
+  #     - uses: actions/checkout@v7
+  #     - uses: actions/setup-node@v7
   #       with:
-  #         node-version: '20'
+  #         node-version: '26'
   #     - run: npm i -g @lhci/cli
   #     - run: lhci autorun
