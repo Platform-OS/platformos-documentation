@@ -14,8 +14,6 @@ metadata:
 
 <h4 class="release-note release-note__improved">IMPROVED</h4>
 
-* **Presigned PUT uploads always send a `Cache-Control` header** (2026-12-05): With `upload_method: put`, [`property_upload_presigned_url`](/developer-guide/user-uploads/uploading-large-files) now always returns a `Cache-Control` header in `upload_headers`: the one the property declares, or else the default the storage serves public files with (for a public file) or `private` (for a private file). A private file is always stored with a `Cache-Control` that keeps it out of shared caches, whatever the property declares. Storage refuses the upload when any returned header is left out or changed, so send every header from `upload_headers` exactly as given; a client that already does needs no change. Available on Instances whose files are stored in Cloudflare R2.
-  <br>_Deployed to: Staging (private stacks)._
 
 <h4 class="release-note release-note__fixed">FIXED</h4>
 
