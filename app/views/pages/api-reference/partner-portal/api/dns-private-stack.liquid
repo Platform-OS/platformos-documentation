@@ -147,6 +147,7 @@ Both `GET /api/domains` and `GET /api/domains/status` return this shape per doma
         "resource_record_value": "example.com.1a2b3c4d.dcv.cloudflare.com"
       }
     ],
+    "ownership_verification_records": [],
     "private_lb_cname": "cname.ps-platformos.com",
     "_lb_dns_name": "lb-123456.us-east-1.elb.amazonaws.com",
     "lb_public_ip": "203.0.113.10",
@@ -177,6 +178,7 @@ Both `GET /api/domains` and `GET /api/domains/status` return this shape per doma
 | `details.hostname_status` | status of the certificate of the Cloudflare custom hostname, for example `pending_validation` or `active` |
 | `details.dns_zone_name_servers` | `domain-full`: the name server pair the customer has to delegate to |
 | `details.dns_verification_records` | the records the **customer must create** at their DNS provider to prove ownership (`domain-external`) |
+| `details.ownership_verification_records` | `domain-external`: Cloudflare's ownership `TXT` record for each name of the domain that Cloudflare had not verified when the status was last read, in the same shape as `dns_verification_records`. Only needed to move a site that is already live elsewhere. Which names appear depends on the setup, see [Moving a site that is already live](#domain-external-moving-a-site-that-is-already-live). A name whose Cloudflare hostname could not be read is left out, and the list is no longer re-read on its own once the domain is `ready`, so `[]` alone does not prove that every name is verified. Always `[]` for `domain-full`, and for a domain whose status was last read before the field was added in December 2026 |
 | `details.private_lb_cname` | `domain-external`: the routing target for the `CNAME`/`ALIAS` record |
 | `details._lb_dns_name` | the AWS load balancer name, usable as an `ALIAS` target in Route 53 |
 | `details.lb_public_ip` | the `A` record fallback for an apex that cannot use `ALIAS` |
@@ -356,13 +358,13 @@ A teardown that fails leaves the domain at `destroying`. `last_operation_status`
 | `""` (empty string) | the entry exists but was never provisioned: `www.` sibling rows, [routing-only domains](#routing-only-domains) | skip these when iterating |
 | `initializing` | provisioning has started | wait |
 | `reparking_domain` | `domain-full` only: waiting for the name server delegation | have the customer delegate the domain to `details.dns_zone_name_servers` at their registrar |
-| `ownership_verification_pending` | waiting for ownership validation | have the customer create the records from `details.dns_verification_records` and the routing records, then call `POST /api/domains/:name/refresh` once |
+| `ownership_verification_pending` | waiting for ownership validation | have the customer create the records from `details.dns_verification_records` and the routing records, then call `POST /api/domains/:name/refresh` once. A customer [moving a site that is already live](#domain-external-moving-a-site-that-is-already-live) adds the ownership records instead and keeps the current routing records for now |
 | `ownership_verification_pending` with `substatus: ssl_validation_pending` | ownership is verified, the certificate is still being issued | wait |
-| `ready` | the domain is live | nothing |
+| `ready` | the domain is live | nothing. For a customer [moving a site that is already live](#domain-external-moving-a-site-that-is-already-live), the routing records may not point at the platform yet: that section says when to switch them |
 | `destroying` | the domain is being torn down | wait, the entry disappears when done. If it stays, `last_operation_status` says why and a repeat `DELETE` retries, see [Failed teardown](#failed-teardown) |
 | `not_found`, `unknown`, `validation_timed_out` | attention needed | verify the records at the DNS provider, call refresh, and contact support if it does not recover |
 
-Poll with backoff. The transitions depend on DNS changes made by the customer and on Cloudflare validation, so there is no upper bound on how long a domain stays pending. Surface `details.dns_verification_records` and the routing records to the customer while the domain is pending.
+Poll with backoff. The transitions depend on DNS changes made by the customer and on Cloudflare validation, so there is no upper bound on how long a domain stays pending. Surface `details.dns_verification_records` and the routing records to the customer while the domain is pending, and `details.ownership_verification_records` to a customer [moving a site that is already live](#domain-external-moving-a-site-that-is-already-live).
 
 ## What the customer must configure
 
@@ -388,6 +390,35 @@ Delegate the name servers at the registrar to the pair in `details.dns_zone_name
 | `_acme-challenge.www.[[DOMAIN_NAME]]` | `CNAME` | from `details.dns_verification_records` |
 
 In this variant the load balancer redirects the apex to `www` over plain HTTP, and HTTPS is served on `www` only.
+
+### domain-external, moving a site that is already live
+
+Cloudflare verifies a name only once it points at the platform, and the certificate waits for that. For a site that is live elsewhere this leaves a gap: right after the DNS switch, visitors get a certificate error until the certificate is issued. To close it, have the customer add one record per entry of `details.ownership_verification_records` **before** the switch, alongside the `_acme-challenge` records above, and keep their current routing records as they are:
+
+| name | type | value |
+|---|---|---|
+| `resource_record_name` of the entry, for example `_cf-custom-hostname.www.[[DOMAIN_NAME]]` | `TXT` | `resource_record_value` of the entry |
+
+Which names get an entry, and which name `status` follows, depends on the setup:
+
+| setup | names with an ownership record | `status` follows |
+|---|---|---|
+| no www redirect | the apex | the apex |
+| www redirect, provider supports ALIAS or CNAME flattening | the apex and `www` | `www` only |
+| www redirect, A record only provider | `www` | `www` |
+
+On an A record only provider the apex is served over plain HTTP, see the variant above: a site that served HTTPS on its apex loses it with the switch, whatever records are added.
+
+Cloudflare picks the records up on its own. On a domain added a few minutes earlier this has taken seconds, but Cloudflare checks a pending name less often the longer it stays pending, eventually only every 4 hours. One `POST /api/domains/:name/refresh` after the records are added clears that wait, unless Cloudflare was already asked to re-check the domain in the last 15 minutes: within that window a refresh only re-reads the status, see [Cooldown](#cooldown).
+
+When to switch the routing records to the tables above:
+
+- **One name** (no www redirect, or an A record only provider): when `status` is `ready`. The name is verified and its certificate is issued.
+- **The apex and `www`**: `ready` covers `www` only, and once the domain is `ready` its status, `details.ownership_verification_records` included, is no longer re-read on its own. So after `ready`, call `POST /api/domains/:name/refresh` once (within the cooldown it still re-reads the status), poll until `last_operation_status` shows the operation `reset_validation` with a `requested_at` later than your call, and switch when the list is `[]`. While the apex is still listed, it is not verified: check again later. A name whose Cloudflare hostname could not be read at that moment is also left out, so confirm an empty list with one more refresh a few minutes later. An empty list means that Cloudflare has verified the apex: the API does not report the certificate of the apex in this setup.
+
+With these records in place, `ready` does not mean the domain points at the platform yet. The value of a record belongs to the domain's Cloudflare hostname: if the domain is removed and added again, it changes, so read it again rather than reusing an old one. Customers who are not moving a live site need none of this: pointing the names at the platform verifies them.
+
+{% include 'alert/important', content: 'This does not work when the domain of the customer is a zone on Cloudflare, that is, their DNS is hosted on Cloudflare. <a href="https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/domain-support/hostname-validation/pre-validation/">Cloudflare does not support ownership pre-validation</a> for such a name: the `TXT` records are ignored, `status` stays pending until the routing records point at the platform, and the certificate is issued only after the switch, so the gap remains. Do not wait for `ready` before switching such a domain.' %}
 
 {% include 'alert/important', content: 'Always read the routing target from `details.private_lb_cname` instead of hard-coding it. Since July 2026 the target is `cname.<parent zone>`. The previous `_fallback.<parent zone>` target keeps resolving, but domains still pointing at it fail on Android system DNS clients. Repoint them.' %}
 
@@ -426,6 +457,10 @@ curl -X DELETE "$BASE/domains/customer.com?instance_uuid=$UUID&name=customer.com
 For `domain-full` the flow is the same with `"setup_type": "domain-full"` and a registrable root domain. Steps 2 and 3 become "delegate the name servers to `details.dns_zone_name_servers`", and `extra_dns_records` carries the mail and service records of the customer.
 
 ## Changelog
+
+### December 2026
+
+1. **`details.ownership_verification_records` added** (additive). For a `domain-external` domain, Cloudflare's ownership `TXT` record for each name that is not verified yet, in the `dns_verification_records` shape. Adding them before the DNS switch lets a site that is already live elsewhere get its certificate before the switch, unless the DNS of the customer is hosted on Cloudflare. See [Moving a site that is already live](#domain-external-moving-a-site-that-is-already-live).
 
 ### November 2026
 
