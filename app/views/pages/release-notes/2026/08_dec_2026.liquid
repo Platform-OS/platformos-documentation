@@ -1,0 +1,16 @@
+---
+converter: markdown
+metadata:
+  title: "Private stacks: a presigned PUT is signed only for files storage accepts"
+  description: December 8, 2026
+  skip_contribute_button: true
+  last_edit: false
+slug: release-notes/08-DEC-26
+---
+
+#### {{ page.metadata.description }}
+
+<h4 class="release-note release-note__fixed">FIXED</h4>
+
+* **A presigned PUT is signed only for files storage accepts**: With `upload_method: put`, [`property_upload_presigned_url`](/developer-guide/user-uploads/uploading-large-files) signed files up to 5 GiB, but Cloudflare R2 accepts at most 5 MiB less than that in a single PUT and refused the rest when the upload started, which a browser reports only as a network error. The mutation now signs at most 5,363,466,240 bytes (4.995 GiB) and refuses a bigger `file.size` with the error `file.size ... is outside the allowed range of 0 to 5363466240 bytes`. Available on Instances whose files are stored in Cloudflare R2.
+  <br>_Deployed to: Production (private stacks)._
