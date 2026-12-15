@@ -36,6 +36,11 @@ If you name your environment the same as before, it will be overwritten with the
 Read more about [using the pos-cli](/get-started/installation-and-configuration#install-pos-cli).
 
 
+## Personal tokens
+
+A [personal token](/developer-guide/partner-portal/users/personal-tokens) works on every Instance it was created for. If one leaks, revoke it on the **Tokens** page of your account, or run `pos-cli portal remove <name>`. It stops working on every Instance at once. Then create a new one with `pos-cli portal add <name> --url <partner portal url> --force`, or on the **Tokens** page.
+
+
 ## Legacy tokens
 
 Before August 19, 2020 tokens were global, so resetting your token will turn off this token for all your environments. After August 19, 2020 environments added using pos-cli are scoped to only this one environment, so it is enough to delete the token for that one environment and re-add it.
