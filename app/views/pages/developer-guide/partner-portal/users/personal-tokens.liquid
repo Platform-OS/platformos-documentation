@@ -1,0 +1,168 @@
+---
+converter: markdown
+metadata:
+  title: Personal Tokens
+  description: Create one Partner Portal token that works on many of your Instances, limited to the scopes you choose, for pos-cli, CI pipelines and your own scripts.
+---
+
+A **personal token** is an API token that belongs to your Partner Portal account rather than to one Instance. One personal token can work on many Instances, and you decide what it may do on each of them. Use it with `pos-cli` on your own machine, in CI pipelines, and in your own scripts.
+
+Personal tokens are an alternative to Instance tokens, the per-Instance tokens `pos-cli env add` creates. Instance tokens keep working as before.
+
+| | Instance token | Personal token |
+| --- | --- | --- |
+| Works on | One Instance | Every Instance its rules select |
+| Permissions | Full access | Full access, read-only, or the scopes you choose |
+| Created with | `pos-cli env add`, once per Instance | `pos-cli portal add`, or the **Tokens** page of the Partner Portal |
+| Expiry | Set by the Partner Portal | Chosen by you, from 1 hour to never |
+| Revoking | One Instance at a time | One click revokes it on every Instance |
+
+## Requirements
+
+* [pos-cli](/get-started/installation-and-configuration#install-pos-cli) 6.9.0 or later. Earlier versions are refused by every Instance.
+* An account on the [Partner Portal](/get-started/installation-and-configuration#sign-up-on-the-partner-portal) with access to the Instances you want the token to reach.
+
+## Create a personal token
+
+You can create a token from the command line or in the Partner Portal. Both lead to the same form.
+
+* **On your own machine**, run `pos-cli portal add`, which opens the form in your browser and stores the token for you (see [Use a personal token with pos-cli](#use-a-personal-token-with-pos-cli)).
+* **For CI or a script**, open your account in the Partner Portal, click **Tokens**, and create a new personal token.
+
+The form asks for:
+
+1. **Name**: name the token after where it will be used, for example `GitHub Actions - staging`.
+2. **Rules**: each rule selects an endpoint (or every endpoint), its Instances (all of them, or the ones you pick) and what the token may do there:
+    * **Administrator**: every scope, including scopes added in the future.
+    * **Read-only administrator**: every read scope, including future ones, except reading constants, exporting data and reading sent notifications, because those hand over secrets.
+    * **Custom**: the [scopes](#scopes) you tick.
+
+    One token can have several rules, for example read-only on every production Instance and Administrator on every staging Instance.
+3. **Expires after**: 1 hour, 1 day, 1 week, 30 days, 90 days, 1 year, or no expiry.
+4. **Two-factor authentication**: see [Two-factor authentication](#two-factor-authentication).
+5. **Confirm it is you**: a code from your authenticator app, or your password if your account has no two-factor authentication.
+
+The token is shown once, and starts with `posp_`. Copy it and keep it in a secret store; it cannot be displayed again.
+
+{% include 'alert/important', content: 'A personal token never reaches further than your own account. Where you can only read an Instance, the token can only read it too, whatever scopes it holds. If your access to an Instance is removed, your tokens lose it as well, within 10 minutes.' %}
+
+## Use a personal token with pos-cli
+
+Add the Partner Portal to `pos-cli` once per machine. Give it a name of your choice, for example `my-company`:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli portal add my-company --url https://partners.platformos.com
+</code></pre>
+
+Your browser opens the token form with Administrator, all Instances and 30 days prefilled. Check that the page shows the code `pos-cli` printed, adjust the form, and click **Approve and send to pos-cli**. The token is stored in your user configuration, readable only by you, not in your project.
+
+Then connect each environment to it with `--portal`:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli env add staging --url https://my-app-staging.staging.oregon.platform-os.com --portal my-company
+pos-cli env add production --url https://my-app.prod01.oregon.platform-os.com --portal my-company
+pos-cli deploy staging
+</code></pre>
+
+The project's `.pos` file stores only the URL and the portal name, never the token, so it is safe to share. Each team member runs `pos-cli portal add` under the same portal name with their own account.
+
+{% include 'alert/warning', content: 'Always use the Instance URL shown in the Partner Portal, never a custom domain added to the Instance. A custom domain can point anywhere, so <code>pos-cli</code> refuses to send a personal token to it.' %}
+
+To manage your portals:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli portal list                              # each portal's URL, account, scopes and expiry
+pos-cli portal add my-company --url https://partners.platformos.com --force   # replace an expired token
+pos-cli portal remove my-company                 # revoke the token and forget it
+</code></pre>
+
+## Use a personal token in CI
+
+Create a token on the **Tokens** page with only the scopes the pipeline needs, store it in your CI's secret store, and pass it in the environment:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+MPKIT_URL=https://my-app-staging.staging.oregon.platform-os.com MPKIT_TOKEN=posp_... pos-cli deploy
+</code></pre>
+
+`MPKIT_EMAIL` is not needed for a personal token. A deploy pipeline needs only `instance:code:write`.
+
+## How pos-cli protects your token
+
+`pos-cli` never sends a personal token to an Instance. Before it talks to an Instance, it exchanges the personal token at the Partner Portal for a short-lived token that works only on that one Instance, and sends that instead. Code running on one Instance therefore never sees a token that works on your other Instances.
+
+If you call the Instance API from your own scripts, do the same: exchange the personal token for an Instance token with `POST /api/personal_token/bind` on the Partner Portal, passing `instance_host` (the Instance's host name), and send the returned `access_token` to the Instance. Instances refuse a personal token sent directly.
+
+## Scopes
+
+A scope names what a token may do. A write scope includes the matching read: `instance:users:write` also reads users.
+
+| Scope | Allows |
+| --- | --- |
+| `instance:settings:read` | Reading the Instance, its settings, metrics and integrations |
+| `instance:modules:read` | Listing installed modules |
+| `instance:migrations:read` | `pos-cli migrations list` (names and state, not the code) |
+| `instance:logs:read` | `pos-cli logs` |
+| `instance:code:read` | `pos-cli pull`; reading pages, partials, layouts, GraphQL files, assets and schemas |
+| `instance:code:write` | `deploy`, `sync`, migrations, `modules remove`, `pos-cli exec liquid` (**full access**) |
+| `instance:records:read` / `instance:records:write` | Reading / changing records |
+| `instance:users:read` / `instance:users:write` | Reading / changing users. A user's credentials, such as `jwt_token` or `otp`, need `instance:users:write` |
+| `instance:constants:read` / `instance:constants:write` | `pos-cli constants list` / `set` and `unset` |
+| `instance:documents:read` / `instance:documents:write` | Reading / changing search documents and embeddings |
+| `instance:background_jobs:read` / `instance:background_jobs:write` | Reading / retrying and deleting background jobs |
+| `instance:activities:read` / `instance:activities:write` | Reading / publishing and deleting activities |
+| `instance:versions:read` | The change history of records and users |
+| `instance:notifications:read` | Reading sent notifications, including password-reset links and SMS codes |
+| `instance:notifications:send` | Sending emails, SMS, API calls and channel messages |
+| `instance:data_import:read` | `pos-cli data export` |
+| `instance:data_import:write` | `pos-cli data import`, `data update`, `uploads push` |
+| `instance:data:clean` | `pos-cli data clean`; with `--include-schema` also `instance:code:write` and `instance:constants:write` (**full access**) |
+| `instance:backups:write` | Creating backups (**full access**) |
+| `instance:clones:write` | Cloning the Instance into another one, or another into it (**full access**) |
+| `portal:instances:create` | Creating Instances through the Partner Portal API |
+| `portal:instances:configure` | Changing domains, constants and configuration of the token's Instances (**full access**) |
+| `portal:instances:deploy` | Deploying a release archive to the token's Instances through the Partner Portal API (**full access**) |
+
+You can also select a whole group with `instance:*`, `instance:*:read`, `portal:*` or `portal:*:read`; these include scopes added later. The read wildcards, like the Read-only administrator preset, leave out `instance:constants:read`, `instance:data_import:read` and `instance:notifications:read`.
+
+Scopes marked **full access** let the holder do anything on the Instance in practice: deployed code can run any GraphQL mutation, and a backup or clone contains every secret. Treat a token holding one as an Administrator token.
+
+A GraphQL query needs the scopes of everything it selects. For example, a query for records that includes each record's `related_user` needs both `instance:records:read` and `instance:users:read`. Queries run from your Liquid code with the {% raw %}`{% graphql %}`{% endraw %} tag are not limited by scopes.
+
+## Two-factor authentication
+
+Two-factor authentication applies to everything a token does, reads included.
+
+| Your account | Token setting | What happens |
+| --- | --- | --- |
+| Two-factor authentication enabled | Default | `pos-cli` asks for a code. One code unlocks every Instance of the token for up to 8 hours. If you later turn off two-factor authentication on your account, the token stops working. |
+| Two-factor authentication enabled | **Allow this token to be used without a two-factor session** | The token never asks for a code. Use it for CI and server-side integrations, and keep it narrowly scoped. |
+| No two-factor authentication | No choice | The token works without a code until you enable two-factor authentication or your Partner requires it; from then on it asks for one. |
+
+In scripted runs of a token that asks for a code, set `POS_PORTAL_OTP_CODE`.
+
+## Revoke a personal token
+
+On the **Tokens** page of the Partner Portal, revoke the token, or run `pos-cli portal remove <name>`. The token, every two-factor session and every Instance token made from it stop working on every Instance immediately.
+
+## Errors
+
+| Error | Meaning | What to do |
+| --- | --- | --- |
+| `403 insufficient_scope` | The token is valid but lacks the scopes listed in `required_scopes` | Use a token with those scopes |
+| `403 insufficient_scope` with empty `required_scopes` | This endpoint does not accept personal tokens | Use an Instance token |
+| `401 two_factor_required` | The token needs a two-factor session | Enter a code when `pos-cli` asks, or set `POS_PORTAL_OTP_CODE` |
+| `401` | The token is revoked, expired, or does not reach this Instance | Create a new token, or add the Instance to its rules |
+| `503 partner_portal_unavailable` | The Instance could not verify the token right now | Retry later; `pos-cli` waits and retries for you |
+
+## Limitations
+
+* A few API endpoints, such as creating Instance API keys, accept only Instance tokens.
+* Changes to your access on an Instance reach your tokens within 10 minutes. Revoking a token takes effect immediately.
+* On the Partner Portal API, a personal token can only create, configure and deploy Instances, with the matching `portal:` scopes.
+* `pos-cli env refresh-token` does not apply to an environment added with `--portal`; renew the token with `pos-cli portal add <name> --url <partner portal url> --force`.
+
+## Related topics
+
+* [Installation and Configuration: connect pos-cli to your Instance](/get-started/installation-and-configuration#connect-pos-cli-to-your-instance)
+* [Resetting a Token](/developer-guide/partner-portal/users/resetting-token)
+* [pos-cli](/developer-guide/pos-cli/pos-cli)

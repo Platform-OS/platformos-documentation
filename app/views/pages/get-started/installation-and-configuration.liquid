@@ -6,10 +6,11 @@ converter: markdown
 ---
 
 
-There are three key steps for starting development on platformOS:  
-- [Signing up on the Partner Portal](#sign-up-on-partner-portal)  
-- [Creating an instance](#create-an-instance)  
+There are four key steps for starting development on platformOS:
+- [Signing up on the Partner Portal](#sign-up-on-partner-portal)
+- [Creating an instance](#create-an-instance)
 - [Installing the platformOS command-line interface](#install-pos-cli)
+- [Connecting pos-cli to your instance](#connect-pos-cli-to-your-instance)
 
 
 ## Sign up on the Partner Portal
@@ -79,7 +80,50 @@ After installing `pos-cli`, verify the installation by running the following com
 pos-cli -v
 </code></pre>
 
-If everything was installed successfully, you’ll see the version number of the `pos-cli` tool displayed (for example, `4.7.1`).
+If everything was installed successfully, you’ll see the version number of the `pos-cli` tool displayed (for example, `6.9.0`).
+
+
+## Connect pos-cli to your instance
+
+`pos-cli` needs a token to work with your instance. There are two kinds, and you can use either:
+
+| | Instance token | Personal token |
+| --- | --- | --- |
+| Works on | One instance | Many instances, chosen by you |
+| Permissions | Full access | Full access, read-only, or chosen scopes |
+| Best for | Getting started, a single instance | Several instances, teams, CI pipelines |
+
+Both are tied to your Partner Portal account and stored by `pos-cli` as an **environment**: a short name, such as `dev`, for one instance URL. Run `pos-cli env add` in your project's root directory, because the environment is saved in the `.pos` file there. You will create the project directory in the [next chapter](/get-started/working-with-the-code-and-files/).
+
+### Option 1: Instance token
+
+Add the environment with your instance URL:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli env add dev --url https://my-instance.staging.oregon.platform-os.com
+</code></pre>
+
+Your browser opens the Partner Portal and asks you to authorize `pos-cli`. Once you do, `pos-cli` stores a token for this one instance in `.pos`. Repeat for each instance.
+
+### Option 2: Personal token
+
+Add the Partner Portal to `pos-cli` once, under a name of your choice:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli portal add my-company --url https://partners.platformos.com
+</code></pre>
+
+Your browser opens the personal token form. Choose which instances the token reaches, what it may do there, and when it expires, then click **Approve and send to pos-cli**. The token is stored in your user configuration, not in the project.
+
+Then connect each instance to it:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli env add dev --url https://my-instance.staging.oregon.platform-os.com --portal my-company
+</code></pre>
+
+`.pos` now holds only the URL and the portal name, so you can share it with your team without sharing a credential.
+
+{% include 'alert/note', content: 'Personal tokens need <code>pos-cli</code> 6.9.0 or later. Always use the instance URL shown in the Partner Portal, never a custom domain. Read more in <a href="/developer-guide/partner-portal/users/personal-tokens">Personal Tokens</a>, including scopes, two-factor authentication and using a token in CI.' %}
 
 
 {% render 'alert/next', content: 'Working with the code and files', url: '/get-started/working-with-the-code-and-files/' %}
