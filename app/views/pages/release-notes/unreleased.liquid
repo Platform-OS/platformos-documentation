@@ -11,6 +11,8 @@ metadata:
 
 <h4 class="release-note release-note__new">NEW</h4>
 
+* **[Personal tokens](/developer-guide/partner-portal/users/personal-tokens): one token for many Instances, limited to the scopes you choose** (2026-12-15): Create a token on the **Tokens** page of the Partner Portal, or with `pos-cli portal add`. Choose which Instances it reaches and what it may do there: full access, read-only, or individual scopes such as `instance:logs:read` or `instance:code:write`. Then pick an expiry from 1 hour to never. Connect environments with `pos-cli env add <environment> --url <url> --portal <name>`, so `.pos` holds no credential, or pass the token in `MPKIT_TOKEN` in CI. A token never reaches further than your own access, follows your two-factor authentication, and is revoked on every Instance at once. It requires pos-cli 6.9.0 or later. Instance tokens added with `pos-cli env add` keep working. See also [Connect pos-cli to your instance](/get-started/installation-and-configuration#connect-pos-cli-to-your-instance).
+
 
 <h4 class="release-note release-note__improved">IMPROVED</h4>
 
