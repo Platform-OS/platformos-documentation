@@ -11,6 +11,8 @@ metadata:
 
 <h4 class="release-note release-note__new">NEW</h4>
 
+* **Personal API tokens with scopes** (2026-12-15): Instances now accept personal API tokens created in the Partner Portal. One personal token can work on several Instances, and you can limit what it may do with scopes, for example read-only access. A request that the token's scopes don't cover is refused with `403` and `"error": "insufficient_scope"`, and `required_scopes` lists the scopes that are missing. A personal token that needs a two-factor session is refused with `401` and `"error": "two_factor_required"`, like other tokens. To use a personal token with pos-cli, you need pos-cli 6.9.0 or later. Existing per-Instance tokens keep full access and work as before.
+  <br>_Deployed to: Staging (shared stack)._
 
 <h4 class="release-note release-note__improved">IMPROVED</h4>
 
