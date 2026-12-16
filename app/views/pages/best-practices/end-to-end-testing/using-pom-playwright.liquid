@@ -1,0 +1,315 @@
+---
+metadata:
+  title: Using the Page Object Model with Playwright
+  description: This guide will help you organize your Playwright tests with the Page Object Model (POM) pattern, reusable components, and fixtures.
+converter: markdown
+---
+
+This guide will help you organize your Playwright tests with the Page Object Model (POM) pattern.
+
+A **page object** is a class that represents a page of your application. It holds the locators for the elements on the page and the actions a user can perform there, such as filling in a form or submitting it. Your tests use these actions instead of working with locators directly.
+
+When the interface changes, you update the locators in one page object, and the tests that use it stay the same. The tests also become shorter and easier to read, because they describe the business process, not the HTML.
+
+## Requirements
+
+To follow the steps in this tutorial, you should be familiar with writing Playwright tests. This guide refactors the tests from the previous tutorial:
+
+- [Writing a Playwright Test](/best-practices/end-to-end-testing/writing-playwright-test)
+
+The page objects in this guide find some elements by their test ID. Add these attributes to the HTML of your application:
+
+- `data-testid="application-form"` on the application form.
+- `data-testid="email-error"` on the error message displayed when the email is missing.
+- `data-testid="application-summary"` on the summary of the submitted data on the confirmation page.
+
+## How to divide responsibilities
+
+Keep every part of your test suite in its own layer, with one clear responsibility:
+
+| Layer | Folder | Contains | Rules |
+|-------|--------|----------|-------|
+| **Components** | `components/` | Reusable parts of the interface, such as forms, tables, or dialogs | No `@step` decorator, no assertions |
+| **Page objects** | `pages/` | Locators and actions for one page | Use the `@step` decorator, no `expect()` |
+| **Specs** | `*.spec.ts` | Test scenarios and assertions | The only place for `expect()` |
+| **Utilities** | `utils/` | Pure functions and stateless helpers | No interface operations that need state |
+| **Test data** | `data/` | Test data and factories | No hardcoded data in specs or page objects |
+| **Fixtures** | `fixtures/` | Setup shared by many tests | Create page objects and other dependencies |
+
+Two more rules make page objects predictable:
+
+- **Each method does one thing.** A method either changes the state of the page (a _command_, like `submitApplication()`) or returns data (a _query_, like `readStatus()`), never both. Commands return `Promise<void>`.
+- **Name methods by what they do.** Commands describe an action: `fillApplication()`, `submitApplication()`. Queries start with `read`, `get`, or `is`: `readErrorText()`, `isSubmitButtonEnabled()`. Methods that check a combination of facts that together form one business requirement start with `verify`: `verifyApplicationSummary()`.
+
+At the end of this tutorial, your `tests/e2e` folder will look like this:
+
+```text
+tests/e2e/
+├── application.spec.ts
+├── components/
+│   └── form.ts
+├── data/
+│   └── application-data.ts
+├── fixtures/
+│   └── pages.ts
+├── pages/
+│   ├── application-form.page.ts
+│   ├── base.page.ts
+│   └── confirmation.page.ts
+└── utils/
+    └── utils.ts
+```
+
+## Steps
+
+Using the Page Object Model with Playwright is a five-step process:
+
+<div data-autosteps></div>
+
+### Step 1: Add the step decorator and the base page
+
+The `@step` decorator wraps a page object method in a [`test.step`](https://playwright.dev/docs/api/class-test#test-step). Every action then shows up by name in the HTML report and in the trace viewer, so you can see which action failed without adding any logging:
+
+#### tests/e2e/utils/utils.ts
+
+```typescript
+import { test } from '@playwright/test';
+
+export function step(target: Function, context: ClassMethodDecoratorContext) {
+  return function replacementMethod(this: object, ...args: unknown[]) {
+    const name = `${this.constructor.name}.${String(context.name)}`;
+    return test.step(name, async () => target.call(this, ...args));
+  };
+}
+```
+
+Use the decorator instead of `console.log` statements. Don't leave `console.*` calls in committed test code, because they clutter the CI output and don't show up in the trace.
+
+The base page holds what every page object needs: the Playwright `page`, the path of the page, and navigation:
+
+#### tests/e2e/pages/base.page.ts
+
+```typescript
+import { type Page } from '@playwright/test';
+import { step } from '../utils/utils';
+
+export abstract class BasePage {
+  readonly page: Page;
+  abstract readonly path: string;
+
+  constructor(page: Page) {
+    this.page = page;
+  }
+
+  @step
+  async goto(): Promise<void> {
+    await this.page.goto(this.path);
+  }
+}
+```
+
+### Step 2: Create a reusable component
+
+Most applications have many forms that work the same way. Instead of repeating the same code in every page object, create a component for it. Components don't use the `@step` decorator and don't contain assertions — the page objects that use them do the reporting:
+
+#### tests/e2e/components/form.ts
+
+```typescript
+import { type Locator } from '@playwright/test';
+
+export class Form {
+  readonly root: Locator;
+  readonly submitButton: Locator;
+
+  constructor(root: Locator, submitButtonName: string) {
+    this.root = root;
+    this.submitButton = root.getByRole('button', { name: submitButtonName, exact: true });
+  }
+
+  field(label: string): Locator {
+    return this.root.getByLabel(label, { exact: true });
+  }
+
+  async fillFields(values: Record<string, string>): Promise<void> {
+    if (Object.keys(values).length === 0) {
+      throw new Error('No form values given. Pass at least one field label and value.');
+    }
+
+    for (const [label, value] of Object.entries(values)) {
+      await this.field(label).fill(value);
+    }
+  }
+
+  async submit(): Promise<void> {
+    await this.submitButton.click();
+  }
+}
+```
+
+The `fillFields()` method checks its input before doing anything else. If a test passes an empty object by mistake, it fails immediately with a clear message, not later with a confusing one.
+
+### Step 3: Create the page objects
+
+The application form page object uses the form component and exposes actions in the language of the business process:
+
+#### tests/e2e/pages/application-form.page.ts
+
+```typescript
+import { type Locator, type Page } from '@playwright/test';
+import { BasePage } from './base.page';
+import { Form } from '../components/form';
+import { step } from '../utils/utils';
+import { type ApplicationData } from '../data/application-data';
+
+export class ApplicationFormPage extends BasePage {
+  readonly path = '/applications/new';
+  readonly form: Form;
+  readonly emailError: Locator;
+
+  constructor(page: Page) {
+    super(page);
+    this.form = new Form(page.getByTestId('application-form'), 'Submit application');
+    this.emailError = page.getByTestId('email-error');
+  }
+
+  @step
+  async fillApplication(data: ApplicationData): Promise<void> {
+    await this.form.fillFields({
+      'Full name': data.fullName,
+      'Email': data.email,
+      'Why are you applying?': data.motivation,
+    });
+  }
+
+  @step
+  async submitApplication(): Promise<void> {
+    await this.form.submit();
+  }
+}
+```
+
+The confirmation page object has a `verify` method. The summary on the confirmation page shows several values. Together, they confirm that the application was saved with the data the applicant entered. Listing every check in the spec would make the test harder to read, so the page object checks them together:
+
+#### tests/e2e/pages/confirmation.page.ts
+
+```typescript
+import { type Locator, type Page } from '@playwright/test';
+import { BasePage } from './base.page';
+import { step } from '../utils/utils';
+import { type ApplicationData } from '../data/application-data';
+
+export class ConfirmationPage extends BasePage {
+  readonly path = '/applications/confirmation';
+  readonly heading: Locator;
+  readonly summary: Locator;
+
+  constructor(page: Page) {
+    super(page);
+    this.heading = page.getByRole('heading', { name: 'Application submitted' });
+    this.summary = page.getByTestId('application-summary');
+  }
+
+  @step
+  async verifyApplicationSummary(data: ApplicationData): Promise<void> {
+    const expectedValues = {
+      'Full name': data.fullName,
+      'Email': data.email,
+      'Motivation': data.motivation,
+    };
+
+    for (const [field, value] of Object.entries(expectedValues)) {
+      try {
+        await this.summary.getByText(value, { exact: true }).waitFor({ state: 'visible', timeout: 5_000 });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`The application summary doesn't show ${field}: "${value}". Error: ${message}`, { cause: error });
+      }
+    }
+  }
+}
+```
+
+Notice that `verifyApplicationSummary()` doesn't use `expect()`. It waits for each value and throws an error if one is missing. When it rethrows, it passes the original error as `cause`, so the stack trace and the details of the original failure stay available in the report. The error message names the field and the value, so you know what went wrong without opening the trace.
+
+{% include 'alert/note', content: 'Use `verify` methods only for checks like this one, where several facts make up one requirement. For a single element, keep a direct assertion in the spec, like `await expect(confirmationPage.heading).toBeVisible()`. And never return `true` from a page object method only so that the spec can assert `expect(result).toBe(true)` — this hides the real expectation.' %}
+
+### Step 4: Provide page objects with a fixture
+
+Instead of creating page objects at the top of every test, let a [fixture](https://playwright.dev/docs/test-fixtures) create them. Each test then simply asks for the page objects it needs:
+
+#### tests/e2e/fixtures/pages.ts
+
+```typescript
+import { test as base } from '@playwright/test';
+import { ApplicationFormPage } from '../pages/application-form.page';
+import { ConfirmationPage } from '../pages/confirmation.page';
+
+type PageObjects = {
+  applicationForm: ApplicationFormPage;
+  confirmationPage: ConfirmationPage;
+};
+
+export const test = base.extend<PageObjects>({
+  applicationForm: async ({ page }, use) => {
+    await use(new ApplicationFormPage(page));
+  },
+  confirmationPage: async ({ page }, use) => {
+    await use(new ConfirmationPage(page));
+  },
+});
+
+export { expect } from '@playwright/test';
+```
+
+Playwright creates a fixture only for the tests that use it, and every test gets its own instance, so tests stay independent.
+
+### Step 5: Refactor the tests
+
+Now rewrite the tests from the previous tutorial with the page objects. Import `test` and `expect` from your fixture file instead of `@playwright/test`:
+
+#### tests/e2e/application.spec.ts
+
+```typescript
+import { test, expect } from './fixtures/pages';
+import { createApplicationData } from './data/application-data';
+
+test.describe('Application submission', () => {
+  test('applicant submits a complete application', async ({ applicationForm, confirmationPage }) => {
+    const application = createApplicationData();
+
+    await applicationForm.goto();
+    await applicationForm.fillApplication(application);
+    await applicationForm.submitApplication();
+
+    await expect(confirmationPage.heading).toBeVisible();
+    await confirmationPage.verifyApplicationSummary(application);
+  });
+
+  test('applicant sees an error when the email is missing', async ({ applicationForm, confirmationPage }) => {
+    await applicationForm.goto();
+    await applicationForm.fillApplication(createApplicationData({ email: '' }));
+    await applicationForm.submitApplication();
+
+    await expect(applicationForm.emailError).toContainText('cannot be blank');
+    await expect(confirmationPage.heading).toBeHidden();
+  });
+});
+```
+
+The tests now read like the business process they verify, and the assertions stay visible in the spec. If the form changes — a new label, a different button text — you update one page object, and both tests keep working.
+
+Run the tests to check that they still pass:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">BASE_URL=https://your-instance.example.com npx playwright test application.spec.ts</code></pre>
+
+## Additional resources
+
+- [Playwright documentation: Page object models](https://playwright.dev/docs/pom)
+- [Playwright documentation: Fixtures](https://playwright.dev/docs/test-fixtures)
+- [Playwright documentation: Best practices](https://playwright.dev/docs/best-practices)
+
+## Next steps
+
+Congratulations! You organized your tests with page objects, components, and fixtures. Now you can use the same page objects to check how your pages look:
+
+- [Visual Regression Testing with Playwright](/best-practices/end-to-end-testing/visual-regression-testing)

@@ -1,118 +1,315 @@
 ---
 metadata:
-  title: Performance Testing with TestCafe
-  description:
+  title: Performance Testing with Playwright
+  description: Measure page load times and page weight in a real browser with Playwright, set performance budgets for CI and local runs, and track results over time.
 converter: markdown
 ---
 
-Why test performance in TestCafe instead of timing curl execution? Mostly because measuring in a real browser can give you a lot more information than just network response time. You can read detailed explanations of all timestamps captured into the **_window.performance.timing_** object, detect slow running scripts or huge DOM trees (taking a long time to parse) and more. **Without the browser actually parsing, compiling and rendering a page, you are not able to do this** — and it will surely affect your users nowadays when [webpages are well over 3MB](https://speedcurve.com/blog/web-performance-page-bloat/) on average.
+Why measure performance in a real browser instead of timing a `curl` request? Because the browser has to download, parse, compile, and render the page before your users can use it. The browser records detailed timestamps for every stage of this process, so you can see how long the server took to respond, how long scripts and styles took to process, and how much data the page transferred. A `curl` request only gives you the network response time.
 
-## Helpers
+This guide shows how to collect these metrics with [Playwright](https://playwright.dev/), check them against a performance budget, and keep the results for long-term analysis.
 
-When writing a previous part of this series, we found a bug with TestCafe that we reported. A TestCafe team member replied very quickly showing a simple workaround, so we added _**getPerformanceMetrics**_ to our npm package [@platform-os/testcafe-helpers](https://www.npmjs.com/package/@platform-os/testcafe-helpers#getperformancemetrics) to abstract the workaround for now and add a couple computed values to help.
+{% include 'alert/note', content: 'The examples follow a sample business process: an applicant fills in and submits an application form, then sees a confirmation page. They build on the page objects and fixtures from [Using the Page Object Model with Playwright](/best-practices/end-to-end-testing/using-pom-playwright).' %}
 
-If you don't want to use it as a dependency, take a look at this [implementation](https://github.com/mdyd-dev/platformos-testcafe-helpers/blob/master/index.js#L23-L64). In this post we will show you the example code that’s using it to make it shorter and to the point.
+## What to measure
 
-## What to test
+Browsers expose timing data through the [Navigation Timing API](https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/Navigation_timing) (`PerformanceNavigationTiming`) and the [Resource Timing API](https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/Resource_timing) (`PerformanceResourceTiming`). The full list of timestamps can be overwhelming, so start with a few values computed from them:
 
-Having a [whole list of events](https://github.com/mdyd-dev/platformos-testcafe-helpers/blob/master/index.js#L30-L50) at your disposal can be overwhelming, so we decided to include some computed values that should help you get started. Raw values are also included, just in case you want to decide for yourself.
+* **Time to First Byte** (`ttfb`): How fast the server starts responding.
+* **DOM content loaded** (`domContentLoaded`): How long until the HTML is parsed and deferred scripts have run.
+* **Load** (`load`): How long until the page and all its resources (styles, images, fonts) are loaded.
+* **Processing** (`processing`): How long the browser needed after the response was downloaded until the load event completed.
+* **Page weight** (`pageWeightKb`): How much data the page and its resources transferred over the network.
 
-We think the most important aspects to measure are:
+For business processes, measure the user-perceived duration of the key action too, for example, the time from submitting an application to seeing the confirmation.
 
-*   **Time To First Byte** (ttfb): How fast the server starts responding.
-*   **Processing** (processing): After everything has been downloaded, how long until the load event is completed.
-*   **DOM ready** (domReady): How long did the browser have to wait until it had everything ready to start applying CSS, external JS and other lower priority resources (images, fonts).
+{% include 'alert/tip', content: 'For Core Web Vitals such as Largest Contentful Paint, use Lighthouse. Learn more in [Monitoring Website Performance Using Lighthouse CI](/best-practices/frontend-performance/monitoring-website-performance-using-lighthouse-ci).' %}
 
-## Continuous Integration vs local — differences in speed
+## Reading metrics from the browser
 
-Keep in mind that when running real browsers, performance is affected by network speed and the computing power of the machine running the tests.
+Keep metric collection in a utility module. Utilities are stateless. They receive the `page` as an argument and don't store anything.
 
-CI tests report smaller numbers, because:
+The browser-side part only reads the raw timing entries. A pure function turns them into the computed metrics, so you can unit test it without a browser.
 
-*   They are hosted on the same cloud provider as the webpage being tested (ultimately it is a LAN).
-*   The machine is much faster than your laptop.
+#### tests/e2e/utils/performance.ts
 
-Remember this when setting thresholds for network speed metrics — because of these differences, you might want to consider turning off network tests when running locally (we do it by using environment variable CI=true on CI) or having two different sets of values (configuration) for CI vs local environments. Keep in mind that “local environment” means something else for everyone. Everyone has different hardware, different system load, different network connection, a different set of dependencies installed in their OS and different OS — which means results can vary greatly on top of usual project performance instability.
+```typescript
+import { type Page } from '@playwright/test';
 
-## Example
+export interface RawTimings {
+  url: string;
+  responseStart: number;
+  responseEnd: number;
+  domContentLoadedEventEnd: number;
+  loadEventEnd: number;
+  navigationTransferSize: number;
+  resourcesTransferSize: number;
+}
 
-This example demonstrates the differences between testing on your local environment vs in CI.
+export interface NavigationMetrics {
+  ttfb: number;
+  domContentLoaded: number;
+  load: number;
+  processing: number;
+  pageWeightKb: number;
+}
 
-```js
-import { getPerformanceMetrics } from '@platform-os/testcafe-helpers';
+/** Pure function: turns raw browser timings into computed metrics. */
+export function computeNavigationMetrics(raw: RawTimings): NavigationMetrics {
+  if (raw.loadEventEnd === 0) {
+    throw new Error(`The page ${raw.url} has not finished loading, so its load metrics are not available yet.`);
+  }
 
-fixture('Homepage').page('https://documentation.platformos.com');
+  return {
+    ttfb: Math.round(raw.responseStart),
+    domContentLoaded: Math.round(raw.domContentLoadedEventEnd),
+    load: Math.round(raw.loadEventEnd),
+    processing: Math.round(raw.loadEventEnd - raw.responseEnd),
+    pageWeightKb: Math.round((raw.navigationTransferSize + raw.resourcesTransferSize) / 1024),
+  };
+}
 
-test('Page is not too slow', async t => {
-  const perf = await getPerformanceMetrics({ t });
-  const computed = perf.computed;
+/** Query: reads timing entries of the current page. Doesn't wait or change the page. */
+export async function readNavigationMetrics(page: Page): Promise<NavigationMetrics> {
+  let raw: RawTimings;
 
-  console.log(`TTFB: ${computed.ttfb} ms - DOM Ready: ${computed.domReady} ms`);
+  try {
+    raw = await page.evaluate(() => {
+      const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+      if (!navigation) {
+        throw new Error('No navigation timing entry found.');
+      }
 
-  await t.expect(computed.ttfb).lt(1000);
-  await t.expect(computed.domReady).lt(2000);
+      const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+
+      return {
+        url: location.href,
+        responseStart: navigation.responseStart,
+        responseEnd: navigation.responseEnd,
+        domContentLoadedEventEnd: navigation.domContentLoadedEventEnd,
+        loadEventEnd: navigation.loadEventEnd,
+        navigationTransferSize: navigation.transferSize,
+        resourcesTransferSize: resources.reduce((sum, entry) => sum + entry.transferSize, 0),
+      };
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not read navigation metrics from ${page.url()}. Error: ${message}`, { cause: error });
+  }
+
+  return computeNavigationMetrics(raw);
+}
+```
+
+A few things to keep in mind:
+
+* Navigation timestamps are relative to the start of the navigation, so `ttfb`, `domContentLoaded`, and `load` are durations in milliseconds.
+* `page.goto()` waits for the `load` event by default, so the load metrics are available right after navigation.
+* Resources from other domains report a `transferSize` of `0` unless the server sends the `Timing-Allow-Origin` header. The page weight includes only resources that report their size.
+
+## Setting a performance budget
+
+Keep thresholds in a test data file, not in specs or page objects. Then you can adjust them in one place.
+
+Performance depends on the network and the machine that runs the browser. Your CI runner and your laptop can report very different numbers, and which one is faster depends on the runner, the machine it runs on, and the network between them and your Instance. To avoid false failures, keep separate budgets for CI and local runs, each based on measurements taken in that environment:
+
+#### tests/e2e/data/performance-budgets.ts
+
+```typescript
+export interface PerformanceBudget {
+  ttfb: number;
+  domContentLoaded: number;
+  load: number;
+  pageWeightKb: number;
+  applicationSubmission: number;
+}
+
+const ciBudget: PerformanceBudget = {
+  ttfb: 500,
+  domContentLoaded: 1500,
+  load: 2500,
+  pageWeightKb: 1500,
+  applicationSubmission: 3000,
+};
+
+const localBudget: PerformanceBudget = {
+  ...ciBudget,
+  ttfb: 1000,
+  domContentLoaded: 3000,
+  load: 5000,
+  applicationSubmission: 6000,
+};
+
+export const performanceBudget: PerformanceBudget = process.env.CI ? ciBudget : localBudget;
+```
+
+In this example, the local machine is slower than the CI runner, so the local budget allows more time. If your CI runner is slower, it's the other way round. Page weight doesn't depend on the machine, so it stays the same in both budgets.
+
+{% include 'alert/important', content: 'The values above are examples. Measure your application on the machines that run your tests and set budgets based on those results.' %}
+
+## Writing performance tests
+
+The performance tests reuse the test data factory, page objects, and fixture from [Using the Page Object Model with Playwright](/best-practices/end-to-end-testing/using-pom-playwright). The page objects contain no assertions, because assertions belong in the spec.
+
+### Spec
+
+The spec measures, attaches the results to the test report, and asserts against the budget.
+
+#### tests/e2e/performance.spec.ts
+
+```typescript
+import { test, expect } from './fixtures/pages';
+import { readNavigationMetrics } from './utils/performance';
+import { performanceBudget } from './data/performance-budgets';
+import { createApplicationData } from './data/application-data';
+
+test.describe('Application form performance', () => {
+  test('application form loads within the performance budget', async ({ page, applicationForm }, testInfo) => {
+    await applicationForm.goto();
+
+    const metrics = await readNavigationMetrics(page);
+    await testInfo.attach('navigation-metrics', {
+      body: JSON.stringify(metrics, null, 2),
+      contentType: 'application/json',
+    });
+
+    expect.soft(metrics.ttfb, 'Time to First Byte (ms)').toBeLessThan(performanceBudget.ttfb);
+    expect.soft(metrics.domContentLoaded, 'DOM content loaded (ms)').toBeLessThan(performanceBudget.domContentLoaded);
+    expect.soft(metrics.load, 'Load (ms)').toBeLessThan(performanceBudget.load);
+    expect.soft(metrics.pageWeightKb, 'Page weight (KB)').toBeLessThan(performanceBudget.pageWeightKb);
+  });
+
+  test('submitted application is confirmed within the performance budget', async ({ applicationForm, confirmationPage }, testInfo) => {
+    await applicationForm.goto();
+    await applicationForm.fillApplication(createApplicationData());
+
+    const startedAt = Date.now();
+    await applicationForm.submitApplication();
+    await expect(confirmationPage.heading).toBeVisible({ timeout: 15_000 });
+    const submissionDuration = Date.now() - startedAt;
+
+    await testInfo.attach('application-submission', {
+      body: JSON.stringify({ submissionDuration }),
+      contentType: 'application/json',
+    });
+
+    expect(submissionDuration, 'Application submission (ms)').toBeLessThan(performanceBudget.applicationSubmission);
+  });
 });
 ```
 
-This test will fail if TTFB was after 1 second. It will also fail if the DOM ready event was after 2 seconds.
+Notes on the spec:
 
-The results on my laptop with an average wifi connection (max 500kB/s, ~60ms latency):
+* **Soft assertions** (`expect.soft`) report every metric that exceeds the budget, not only the first one.
+* **Attachments** replace `console.log`. The measured values appear in the HTML report and in the JSON reporter output, next to the trace. Don't leave `console.*` statements in committed test code.
+* **The submission timeout** is raised above the budget, so the test reports the real duration in the assertion message, not a generic timeout.
+* **No UI stabilization** is used before reading navigation metrics, because the browser records them during navigation. Extra waits would only make the test slower.
 
-```shell
-Homepage TTFB: 161 ms - DOM Ready: 239 ms ✓ Page is not too slow
+## Running performance tests
+
+Performance tests are sensitive to the load on the machine that runs them. Keep them in a separate Playwright project, and run them on their own with a single worker, so other tests running in parallel don't distort the results:
+
+#### playwright.config.ts
+
+```typescript
+export default defineConfig({
+  // ...the rest of your configuration
+  projects: [
+    // ...your other projects. Exclude performance tests from each of them with testIgnore.
+    // If a project already ignores other specs, list all patterns in an array, for example,
+    // testIgnore: [/\.visual\.spec\.ts/, /performance\.spec\.ts/]
+    {
+      name: 'performance',
+      testMatch: /performance\.spec\.ts/,
+      retries: 0,
+      use: { ...devices['Desktop Chrome'] },
+    },
+  ],
+});
 ```
 
-The results on CI (which is on the same provider as the servers):
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">BASE_URL=https://your-instance.example.com npx playwright test --project=performance --workers=1</code></pre>
 
-```shell
-Homepage TTFB: 7 ms - DOM Ready: 43 ms ✓ Page is not too slow
+Set `retries: 0` for the performance project. A retry that passes only hides a slow run, and retries should never mask instability.
+
+Run the tests consistently on the same kind of machine. If you compare results from a high-end machine with results from a low-end machine on a slow connection, you either get false failures, or your tests don't catch regressions when they happen. If the results vary too much to assert on, you can skip the assertions and only collect the measurements for long-term analysis.
+
+## Simulating slower devices and networks
+
+Many of your users browse on slower devices and networks than the ones you test on. To check how the application behaves for them, emulate a mobile device, a slower CPU, and a slower network.
+
+Device emulation (viewport, user agent, touch) works in all browsers. Add a project with one of the [predefined devices](https://playwright.dev/docs/emulation#devices):
+
+```typescript
+{
+  name: 'performance-mobile',
+  testMatch: /performance\.spec\.ts/,
+  retries: 0,
+  use: { ...devices['Pixel 7'] },
+},
 ```
 
-This shows that timings on my laptop are much slower because of differences in location and network speed.
+CPU and network throttling are available in Chromium through the Chrome DevTools Protocol. Keep the setup in a utility:
 
-Make sure you run your tests consistently on similar devices so that you don’t assert results from a high-end machine with a low-end machine on a slow connection. Otherwise, you will either have false negatives or your tests won’t catch regressions when they happen. If you want to, you can resign from asserting altogether and just log the values to your Slack channel and keep an eye on them. You can also gather them, which we will circle back to at the end of this post.
+#### tests/e2e/utils/throttling.ts
 
-You can use this technique with remote browsers using various devices (e.g. an old smartphone) to test if your web page is rendering fast enough on other devices. It is possible to [enable device emulation](https://devexpress.github.io/testcafe/documentation/using-testcafe/common-concepts/browsers/using-chrome-device-emulation.html) on chromium-based browsers. Emulation is not the real deal, but it’s better than nothing.
+```typescript
+import { type Page } from '@playwright/test';
 
-# Remote browsers — real devices for the rescue
+export interface ThrottlingProfile {
+  cpuSlowdownRate: number;
+  latencyMs: number;
+  downloadKbps: number;
+  uploadKbps: number;
+}
 
-Ideally, you have your own process handled by Continuous Integration. Having said that, TestCafe supports remote browsers which allow you to run your tests either using browsers provided by [BrowserStack](https://www.browserstack.com/) / [SauceLabs](https://saucelabs.com/) or any other supported browsers that you can get your hands on. This is especially helpful if you need cross browser testing on real devices and specific operating system versions, e.g. iPhone 7 with Mobile Safari or Google Pixel with Firefox on Android 8.
+export const slowMobileProfile: ThrottlingProfile = {
+  cpuSlowdownRate: 4,
+  latencyMs: 150,
+  downloadKbps: 1600,
+  uploadKbps: 750,
+};
 
-## Cloud browsers
+export async function applyThrottling(page: Page, profile: ThrottlingProfile): Promise<void> {
+  try {
+    const client = await page.context().newCDPSession(page);
+    await client.send('Network.enable');
+    await client.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: profile.latencyMs,
+      downloadThroughput: (profile.downloadKbps * 1024) / 8,
+      uploadThroughput: (profile.uploadKbps * 1024) / 8,
+    });
+    await client.send('Emulation.setCPUThrottlingRate', { rate: profile.cpuSlowdownRate });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not apply throttling (CDP is available in Chromium only). Error: ${message}`, { cause: error });
+  }
+}
+```
 
-Both BrowserStack and SauceLabs have trial accounts for you to explore the pros and cons.
-We tested TestCafe with BrowserStack and it was a very good experience, and we will certainly use it in the future for mobile testing.
+Call `applyThrottling(page, slowMobileProfile)` before navigating, and use a separate, more generous budget for throttled runs.
 
-We collected a couple of links from the official TestCafe documentation to help you get started:
+The Chrome DevTools Protocol marks `Network.emulateNetworkConditions` as deprecated in favor of `Network.emulateNetworkConditionsByRule`, which is still experimental. The deprecated command keeps working in current Chromium versions, but check the [protocol documentation](https://chromedevtools.github.io/devtools-protocol/tot/Network/) when you upgrade Playwright.
 
-*   [TestCafe cloud browsers support](https://devexpress.github.io/testcafe/documentation/using-testcafe/common-concepts/browsers/browser-support.html#browsers-in-cloud-testing-services)
-*   [TestCafe Plugin for BrowserStack](https://www.npmjs.com/package/testcafe-browser-provider-browserstack)
-*   [TestCafe Plugin for SauceLabs](https://www.npmjs.com/package/testcafe-browser-provider-saucelabs)
+{% include 'alert/note', content: 'Emulation is not the same as testing on real devices, but it shows how your application behaves under less favorable conditions. To test on real devices and specific browser versions, use a cloud testing provider that supports Playwright. These providers give you a WebSocket endpoint that you can set in the `connectOptions` option of your Playwright configuration.' %}
 
-## Your own browsers
+## Long-term analysis
 
-Using your own browsers to test is even easier. Keep in mind that the device that you are opening the website on has to be in the same network, as the IP is local.
+Comparing a measurement to a budget catches big regressions, but it is only part of the story. Performance changes gradually, as a series of improvements and compromises, so it's worth observing trends over time.
 
-<img loading="lazy" src="{{ 'images/best-practices/qa/qrcode.jpg' | asset_url }}" alt="Results of tests in your own browser" />
+To build a trend, you need data from many runs:
 
-## Long term analysis
+1. **Choose what to track.** Time to First Byte, load time, and page weight are good candidates.
+1. **Save the results.** Add the JSON reporter to your configuration, for example, `reporter: [['html'], ['json', { outputFile: 'results/report.json' }]]`. The metrics attached in the spec are included in the report, base64-encoded in the `body` field of each attachment, so decode them before you process them.
+1. **Label each run.** Add the commit SHA to the test annotations, for example, `test.info().annotations.push({ type: 'commit', description: process.env.GITHUB_SHA ?? 'local' })`. When you find a regression, you'll know which change introduced it.
+1. **Keep the reports.** In CI, upload the report as a workflow artifact, or send the metrics to the storage or monitoring tool your team already uses.
+1. **Visualize.** Plot the values on a chart to check whether your application is going in the right direction.
 
-Comparing how long something should take to how long it actually took is a great way to catch performance regressions, but it is only part of the story. We think it’s also important to observe trends in time when it comes to performance, as it is a constant process of improvements and compromises.
+## Related topics
 
-By having remote browsers (devices) at your disposal, you can monitor your application on both desktop and mobile. On fast and slow connection. On a high-end and a low-end mobile phone. Your priorities (and hopefully data-driven choice) will dictate what will give you the most useful data.
-
-To have a trend, you need data series gathered across a time period. You can visualize it on a chart and check if you are going in the right direction with your development.
-
-Keep in mind that:
-
-*   TestCafe is just a bunch of JavaScript, so you can run whatever you want in there, for example, post a form to your server, or save a file on your storage provider.
-*   There are many [reporters](https://www.npmjs.com/search?q=testcafe-reporter), including JSON and TAP.
-
-There are many ways to store, format and visualize your test results over time. When we decide to experiment with that, we will probably go with one of the simpler approaches:
-
-1.  Pick the set of measurements to track (we think time to interactive and time to first byte are good candidates).
-2.  Save JSON reports to a private S3 bucket.
-3.  Schedule AWS Lambda to aggregate results once a day. This will create a final JSON file and save it to the public S3 bucket. It will contain data points with a 1-day resolution.
-4.  The project will have a password protected site that uses simple charts (like Chart.js) as a visualization library and JSON from the public S3 bucket as an asynchronously loaded data source.
-
-With a little bit of work, you can add your application version to the report, or maybe even deploy dates, to know which release had what impact on the application. Something like _**git commit sha**_ can save you a lot of time when you get performance regression you want to hunt down and fix.
+* [Playwright documentation: Emulation](https://playwright.dev/docs/emulation)
+* [Playwright documentation: Test configuration](https://playwright.dev/docs/test-configuration)
+* [MDN: Navigation timing](https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/Navigation_timing)
+* [Monitoring Website Performance Using Lighthouse CI](/best-practices/frontend-performance/monitoring-website-performance-using-lighthouse-ci)
+* [Our QA Process](/best-practices/qa/our-qa-process)
