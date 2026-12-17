@@ -1,0 +1,153 @@
+---
+metadata:
+  title: Writing a Playwright Test
+  description: This guide will help you write your first end-to-end test with Playwright by testing how an applicant submits an application.
+converter: markdown
+---
+
+This guide will help you write your first end-to-end test with Playwright. You'll test how an applicant opens an application form, fills it in, submits it, and sees a confirmation. You'll also test what happens when the applicant leaves a required field empty.
+
+## Requirements
+
+To follow the steps in this tutorial, you need Playwright installed and configured for your Instance:
+
+- [Installing Playwright](/best-practices/end-to-end-testing/installing-playwright)
+
+The examples assume that your application has an application form at `/applications/new` with the fields _Full name_, _Email_, and _Why are you applying?_, and a _Submit application_ button. After a successful submission, the application shows a page with the heading _Application submitted_ and a summary of the submitted data, including the applicant's email address. Adjust the paths, labels, and texts to match your application.
+
+The form is validated on the server. When the email is missing, the form is displayed again with an error message on the page. If your form uses HTML5 validation attributes, such as `required` or `type="email"`, the browser blocks the submission and shows its own tooltip instead, which isn't part of the page, so the negative test in step 4 can't find the message.
+
+## Steps
+
+Writing a Playwright test is a five-step process:
+
+<div data-autosteps></div>
+
+### Step 1: Describe the scenario
+
+Before you write any code, describe what the user does and what they should see, step by step:
+
+1. The applicant opens the application form.
+1. The applicant fills in their full name, email, and motivation.
+1. The applicant submits the form.
+1. The applicant sees the confirmation page.
+
+Then think about what can go wrong — for example, a required field left empty, an invalid email address, or a duplicate application. Each of these is a candidate for a separate test.
+
+{% include 'alert/tip', content: 'LLMs are good at drafting test scenarios from a ticket or specification, including edge cases that are easy to overlook. Review the list and decide which scenarios are worth automating.' %}
+
+### Step 2: Prepare the test data
+
+Keep test data out of your tests, in a dedicated file. Create a factory that generates new data for every test run. A unique email address keeps your tests independent of each other, even when they run in parallel or several times on the same Instance:
+
+#### tests/e2e/data/application-data.ts
+
+```typescript
+export interface ApplicationData {
+  fullName: string;
+  email: string;
+  motivation: string;
+}
+
+export function createApplicationData(overrides: Partial<ApplicationData> = {}): ApplicationData {
+  return {
+    fullName: 'Test Applicant',
+    email: `applicant+${Date.now()}-${Math.floor(Math.random() * 1000)}@example.com`,
+    motivation: 'I would like to join the program.',
+    ...overrides,
+  };
+}
+```
+
+The `overrides` parameter lets a test change only the values that matter for it, for example, an empty email address.
+
+### Step 3: Find the right locators
+
+A locator tells Playwright how to find an element on the page. Prefer locators that reflect what the user sees, because they keep working when the HTML structure or CSS classes change:
+
+| Locator | Use it for |
+|---------|-----------|
+| `page.getByRole('button', { name: 'Submit application' })` | Buttons, links, headings, and other elements with an accessible role |
+| `page.getByLabel('Email')` | Form fields with a label |
+| `page.getByText('Application submitted')` | Non-interactive text |
+| `page.getByTestId('application-summary')` | Elements that are hard to find otherwise. Add a test ID attribute to the HTML. |
+
+To find locators faster, let Playwright generate them. Run the code generator, click through the form, and copy the locators it suggests:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">npx playwright codegen https://your-instance.example.com/applications/new</code></pre>
+
+{% include 'alert/note', content: 'By default, `getByTestId` looks for the `data-testid` attribute. If your project uses a different attribute, such as `data-test`, set `testIdAttribute` in the `use` section of `playwright.config.ts`.' %}
+
+### Step 4: Write the tests
+
+Create a spec file for the application process:
+
+#### tests/e2e/application.spec.ts
+
+```typescript
+import { test, expect } from '@playwright/test';
+import { createApplicationData } from './data/application-data';
+
+test.describe('Application submission', () => {
+  test('applicant submits a complete application', async ({ page }) => {
+    const application = createApplicationData();
+
+    await page.goto('/applications/new');
+    await page.getByLabel('Full name').fill(application.fullName);
+    await page.getByLabel('Email').fill(application.email);
+    await page.getByLabel('Why are you applying?').fill(application.motivation);
+    await page.getByRole('button', { name: 'Submit application' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Application submitted' })).toBeVisible();
+    await expect(page.getByText(application.email)).toBeVisible();
+  });
+
+  test('applicant sees an error when the email is missing', async ({ page }) => {
+    const application = createApplicationData({ email: '' });
+
+    await page.goto('/applications/new');
+    await page.getByLabel('Full name').fill(application.fullName);
+    await page.getByLabel('Why are you applying?').fill(application.motivation);
+    await page.getByRole('button', { name: 'Submit application' }).click();
+
+    await expect(page.getByText('cannot be blank')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Application submitted' })).toBeHidden();
+  });
+});
+```
+
+How the tests work:
+
+- **`test.describe`** groups related tests. **`test`** defines a single test. The `page` fixture gives every test a new, isolated browser page.
+- **Actions** like `fill()` and `click()` wait automatically until the element is visible, enabled, and ready to receive input. You don't need to add waits or sleeps.
+- **Web-first assertions** like `toBeVisible()` retry until the condition is met or the timeout runs out, so they don't fail just because the page is still loading.
+- **Assertions live in the test.** Each test makes it clear what outcome it expects.
+- **The negative test** checks that the error message appears and that the confirmation page doesn't. Replace `cannot be blank` with the message your application displays.
+
+### Step 5: Run the tests
+
+Run the new spec file:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">BASE_URL=https://your-instance.example.com npx playwright test application.spec.ts</code></pre>
+
+Useful options while you work on a test:
+
+- `--project=chromium`: Run the tests in one browser only.
+- `--headed`: Show the browser window while the tests run.
+- `--ui`: Open UI mode to run tests one by one and inspect every step.
+- `--debug`: Open the Playwright Inspector and step through the test.
+
+If a test fails, open the HTML report with `npx playwright show-report`. On CI, the report includes a trace of the failed test. Open it to see the page, the network requests, and the console output at every step.
+
+## Additional resources
+
+- [Playwright documentation: Writing tests](https://playwright.dev/docs/writing-tests)
+- [Playwright documentation: Locators](https://playwright.dev/docs/locators)
+- [Playwright documentation: Assertions](https://playwright.dev/docs/test-assertions)
+- [Playwright documentation: Best practices](https://playwright.dev/docs/best-practices)
+
+## Next steps
+
+Congratulations! You wrote your first tests with Playwright. As your test suite grows, the same locators and actions start to repeat across tests. Learn how to organize them with page objects:
+
+- [Using the Page Object Model with Playwright](/best-practices/end-to-end-testing/using-pom-playwright)

@@ -1,0 +1,204 @@
+---
+metadata:
+  title: Visual Regression Testing with Playwright
+  description: This guide will help you catch unintended changes in the look of your pages with Playwright screenshot comparisons, and keep the baseline images up to date.
+converter: markdown
+---
+
+This guide will help you set up visual regression tests with Playwright.
+
+Functional tests check that a page works, for example, that the button submits the form and the confirmation appears. They don't notice when a CSS change moves the button off the screen or makes the text unreadable on a phone. **Visual regression tests** fill this gap. A test takes a screenshot of a page and compares it with an approved **baseline** image. If the page looks different, the test fails, and the report shows what changed.
+
+Playwright has [screenshot comparisons](https://playwright.dev/docs/test-snapshots) built in, so your visual tests can reuse the page objects, fixtures, and test data of your end-to-end tests.
+
+## Requirements
+
+To follow the steps in this tutorial, you should be familiar with page objects and fixtures. This guide uses the page objects from the previous tutorial:
+
+- [Using the Page Object Model with Playwright](/best-practices/end-to-end-testing/using-pom-playwright)
+
+You also need a CI pipeline that runs your Playwright tests. The examples use [GitHub Actions](https://docs.github.com/en/actions).
+
+## Steps
+
+Setting up visual regression tests is a five-step process:
+
+<div data-autosteps></div>
+
+### Step 1: Add a project for visual tests
+
+Each browser draws a page slightly differently, so every browser needs its own set of baseline images. Playwright adds the project name to the name of each baseline and compares a screenshot only with the baseline from the same project. Running visual tests in three browsers would triple the number of baselines you create, review, and keep up to date. Run visual tests in one browser only, in a separate project, and keep them out of the cross-browser projects. Add the following to `playwright.config.ts`:
+
+#### playwright.config.ts
+
+```typescript
+export default defineConfig({
+  // ...the rest of your configuration
+  expect: {
+    toHaveScreenshot: { maxDiffPixelRatio: 0.01 },
+  },
+  projects: [
+    { name: 'chromium', testIgnore: /\.visual\.spec\.ts/, use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', testIgnore: /\.visual\.spec\.ts/, use: { ...devices['Desktop Firefox'] } },
+    { name: 'webkit', testIgnore: /\.visual\.spec\.ts/, use: { ...devices['Desktop Safari'] } },
+    { name: 'visual', testMatch: /\.visual\.spec\.ts/, use: { ...devices['Desktop Chrome'] } },
+  ],
+});
+```
+
+The `expect.toHaveScreenshot` section sets defaults for every screenshot comparison. Two options control how strict the comparison is:
+
+- **`maxDiffPixelRatio`**: The share of pixels that may differ before the test fails. `0.01` allows 1%.
+- **`threshold`** (default `0.2`): How different the color of a single pixel may be before it counts as changed, from `0` (strict) to `1` (lax).
+
+Start strict, and loosen them for a single assertion only when you have a good reason.
+
+### Step 2: Write the visual tests
+
+Create a spec file for the pages of the application process. The tests check each page at three screen sizes, because layout problems often appear only on small or medium screens:
+
+#### tests/e2e/application.visual.spec.ts
+
+```typescript
+import { test, expect } from './fixtures/pages';
+import { createApplicationData } from './data/application-data';
+
+const viewports = {
+  mobile: { width: 390, height: 844 },
+  tablet: { width: 768, height: 1024 },
+  desktop: { width: 1280, height: 800 },
+};
+
+for (const [device, viewport] of Object.entries(viewports)) {
+  test.describe(`Application pages on ${device}`, () => {
+    test.use({ viewport });
+
+    test('application form looks as expected', async ({ page, applicationForm }) => {
+      await applicationForm.goto();
+
+      await expect(page).toHaveScreenshot(`application-form-${device}.png`, { fullPage: true });
+    });
+
+    test('validation errors look as expected', async ({ page, applicationForm }) => {
+      await applicationForm.goto();
+      await applicationForm.fillApplication(createApplicationData({ email: '' }));
+      await applicationForm.submitApplication();
+      await expect(applicationForm.emailError).toBeVisible();
+
+      await expect(page).toHaveScreenshot(`application-form-errors-${device}.png`, { fullPage: true });
+    });
+
+    test('confirmation page looks as expected', async ({ page, applicationForm, confirmationPage }) => {
+      const application = createApplicationData();
+
+      await applicationForm.goto();
+      await applicationForm.fillApplication(application);
+      await applicationForm.submitApplication();
+      await expect(confirmationPage.heading).toBeVisible();
+
+      await expect(page).toHaveScreenshot(`confirmation-${device}.png`, {
+        fullPage: true,
+        mask: [page.getByText(application.email)],
+      });
+    });
+  });
+}
+```
+
+How the tests work:
+
+- **`toHaveScreenshot()`** takes screenshots until two in a row are identical, and only then compares the result with the baseline. It also stops CSS animations and transitions and hides the text cursor, so you rarely need extra waits.
+- **When a page needs a specific state, the test gets there the way a user would.** For example, the screenshot of the validation errors is taken after a real submission with an empty email.
+- **A web-first assertion before the screenshot**, such as `toBeVisible()`, makes sure the page is in the right state. Without it, a screenshot of the wrong page could become the baseline.
+- **`mask`** covers dynamic content with a solid box. The email address is unique in every run, so without the mask the test would always fail. Mask dates, counters, avatars, and anything else that changes between runs. To hide many elements at once, pass a stylesheet with the `stylePath` option.
+
+{% include 'alert/tip', content: 'To test pages that require logging in, sign in once in a setup project and reuse the session with `storageState`. Learn more in the [Playwright documentation on authentication](https://playwright.dev/docs/auth).' %}
+
+### Step 3: Create the baseline images in CI
+
+A baseline is the reference that every later screenshot is compared against, so both must be taken under the same conditions. The same page looks slightly different on macOS, Windows, and Linux, because each system renders text and smooths edges in its own way. A different browser version or a missing font can also shift a few pixels, and the comparison fails.
+
+By default, Playwright adds the platform to the name of each baseline, for example, `-linux` or `-darwin`, and compares screenshots only with baselines from the same platform. If you create the baselines on a Mac, a Linux CI runner doesn't use them at all, and the tests fail because the baselines are missing.
+
+The simplest way to avoid both problems is to create the baselines in CI. Add a workflow that you can start manually on any branch. It runs the visual tests with `--update-snapshots` and uploads the new images:
+
+#### .github/workflows/update-visual-baselines.yml
+
+{% raw %}
+```yaml
+name: Update visual baselines
+
+on: workflow_dispatch
+
+jobs:
+  update-baselines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --project=visual --update-snapshots
+        env:
+          BASE_URL: ${{ vars.STAGING_URL }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: visual-baselines
+          path: tests/e2e/**/*-snapshots/
+```
+{% endraw %}
+
+Use the same runner, Node.js version, and browser installation as the job that runs your visual tests. Otherwise, the baselines won't match the screenshots that job takes. Save the URL of the Instance you test against in a [repository variable](https://docs.github.com/en/actions/learn-github-actions/variables) named `STAGING_URL`.
+
+The workflow doesn't deploy anything. It takes screenshots of the application that is currently deployed to that Instance. Before you start it, deploy your branch to the Instance, so the baselines show the version of the application from your branch.
+
+GitHub lets you start a workflow manually only if the workflow file exists on the default branch of your repository. Merge the workflow file to the default branch first, for example, in a small pull request of its own. After that, you can run it on any branch, and the run checks out the tests from the branch you select.
+
+To create the baselines, start the workflow from the **Actions** tab of your repository and select your branch. When it finishes, download the `visual-baselines` artifact and copy the images into the folder next to the spec file, `tests/e2e/application.visual.spec.ts-snapshots/`.
+
+{% include 'alert/tip', content: 'To create matching baselines on your own machine instead, for example, while you work on a layout, run the tests in the [official Playwright Docker image](https://playwright.dev/docs/docker). Use the image tag that matches your `@playwright/test` version, and run CI in the same image.' %}
+
+The file names include the project and the platform, for example, `application-form-mobile-visual-linux.png`.
+
+Check the images before you commit them, because all later screenshots are compared against these images.
+
+### Step 4: Commit the baselines
+
+Commit the baseline images to your repository together with the tests. Each branch then has its own set of baselines, and the tests compare screenshots of the application built from that branch against the baselines.
+
+### Step 5: Review and approve visual changes
+
+When a screenshot differs from its baseline, the visual test fails. The HTML report shows the expected image, the actual image, and a diff that highlights the changed pixels. Open the report locally with `npx playwright show-report`, or download it from your CI run.
+
+Then decide:
+
+- **The change is unintended**, for example, a CSS change broke the layout on mobile. Fix the code, and run the tests again.
+- **The change is intended**, for example, you redesigned the form. Create new baselines in CI, as in step 3, and commit them in the same pull request as the code change.
+
+Reviewers then check the new baselines along with the code. GitHub shows changed images side by side, so reviewers can compare the old and new versions. Approving the pull request approves the new baselines.
+
+## Troubleshooting
+
+**The test fails with a small difference every time it runs.**
+Look at the diff in the report. If the difference is in dynamic content, mask it. If it's caused by an animation that `toHaveScreenshot()` can't disable, like a JavaScript carousel, wait for the final state before taking the screenshot.
+
+**The test passes locally but fails on CI.**
+You probably created the baselines on your own machine, so CI either doesn't find them, or its screenshots differ slightly from the baselines. Create the baselines in CI, as in step 3.
+
+**A loader or skeleton screen appears in the screenshot.**
+Wait for the content to load before taking the screenshot, for example, with `await expect(page.getByRole('progressbar')).toBeHidden()`.
+
+## Additional resources
+
+- [Playwright documentation: Visual comparisons](https://playwright.dev/docs/test-snapshots)
+- [Playwright documentation: Continuous integration](https://playwright.dev/docs/ci)
+- [Playwright documentation: Docker](https://playwright.dev/docs/docker)
+- [Playwright documentation: toHaveScreenshot options](https://playwright.dev/docs/api/class-pageassertions#page-assertions-to-have-screenshot-1)
+
+## Next steps
+
+Congratulations! You set up visual regression tests for your application. Learn how to measure how fast your pages load:
+
+- [Performance Testing with Playwright](/best-practices/end-to-end-testing/performance-testing)

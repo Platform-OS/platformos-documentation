@@ -1,0 +1,122 @@
+---
+metadata:
+  title: Installing Playwright
+  description: This guide will help you install and configure Playwright for automated end-to-end testing of your platformOS application.
+converter: markdown
+---
+
+This guide will help you install and configure [Playwright](https://playwright.dev/), an open-source framework for end-to-end testing of web applications.
+
+**End-to-end testing** is a technique to test an application flow from start to finish. It simulates a real user in a real browser — opening pages, filling in forms, clicking buttons — and checks that the application behaves as expected.
+
+Together with [Liquid unit and integration tests](/get-started/contact-us-tutorial/testing-contact-create-command), end-to-end tests play an important role in your quality assurance process. Learn how they fit together in [Our QA Process](/best-practices/qa/our-qa-process).
+
+Playwright runs on Windows, macOS, and Linux, and tests your application in Chromium, Firefox, and WebKit (the engine behind Safari) with a single API. It waits for elements automatically, runs tests in parallel, and ships with tools for debugging, such as UI mode and the trace viewer.
+
+## Requirements
+
+To follow the steps in this tutorial, you need:
+
+- [Node.js](https://nodejs.org/) (a current LTS version) and npm, which you probably already use for pos-cli.
+- A platformOS Instance to test, for example, your staging Instance. Learn more about environments in [Development Workflow](/developer-guide/platformos-workflow/development-workflow).
+
+{% include 'alert/important', content: 'End-to-end tests create real data, such as users and form submissions. Run them against a development or staging Instance, not against production.' %}
+
+## Steps
+
+Installing Playwright is a three-step process:
+
+<div data-autosteps></div>
+
+### Step 1: Install Playwright
+
+In the root directory of your project, run:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">npm init playwright@latest</code></pre>
+
+The installer asks a few questions. Choose:
+
+- **TypeScript** as the language.
+- `tests/e2e` as the folder for your end-to-end tests, so they stay separate from other files in your project.
+- **No** for adding a GitHub Actions workflow, if you already have a CI pipeline. You can add one later.
+- **Yes** for installing Playwright browsers.
+
+On Linux, the installer also asks whether to install the operating system dependencies that the browsers need. This step requires `sudo`. If you skip it, you can install them later with `sudo npx playwright install-deps`.
+
+The installer adds `@playwright/test` to your `package.json`, downloads the browsers, and creates:
+
+- `playwright.config.ts`: The Playwright configuration.
+- `tests/e2e/example.spec.ts`: An example test.
+
+It also adds the folders where Playwright stores test results and reports (`test-results/`, `playwright-report/`) to `.gitignore`.
+
+### Step 2: Configure Playwright for your Instance
+
+Open `playwright.config.ts` and replace its content with the following configuration:
+
+#### playwright.config.ts
+
+```typescript
+import { defineConfig, devices } from '@playwright/test';
+
+const baseURL = process.env.BASE_URL;
+if (!baseURL) {
+  throw new Error('Set the BASE_URL environment variable to the URL of the Instance you want to test.');
+}
+
+export default defineConfig({
+  testDir: './tests/e2e',
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 1 : 0,
+  workers: process.env.CI ? 4 : undefined,
+  reporter: 'html',
+  use: {
+    baseURL,
+    trace: 'on-first-retry',
+    screenshot: 'only-on-failure',
+    video: 'retain-on-failure',
+  },
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+  ],
+});
+```
+
+What this configuration does:
+
+- **`baseURL`** comes from the `BASE_URL` environment variable, so your tests can navigate with relative paths, like `page.goto('/applications/new')`, and run against any Instance. If the variable is missing, the configuration fails immediately with a clear message. In CI, where pos-cli already has the Instance URL in `MPKIT_URL`, pass it on: `BASE_URL=$MPKIT_URL`.
+- **`forbidOnly`** fails the run on CI if someone accidentally commits a test marked with `test.only`.
+- **`retries`** gives a failing test one more chance on CI. Use retries for known external flakiness only. Never rely on them to hide unstable tests.
+- **`trace`**, **`screenshot`**, and **`video`** record what happened when a test fails, so you can investigate the failure without reproducing it locally. Don't take screenshots manually for this purpose.
+- **`projects`** run every test in Chromium, Firefox, and WebKit.
+
+### Step 3: Run the tests
+
+Set the URL of your Instance and run the example test:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">BASE_URL=https://your-instance.example.com npx playwright test</code></pre>
+
+When the tests finish, open the HTML report:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">npx playwright show-report</code></pre>
+
+While you write and debug tests, use UI mode. It lets you run single tests, watch them step by step, and inspect the page at every step:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">BASE_URL=https://your-instance.example.com npx playwright test --ui</code></pre>
+
+The example test checks the Playwright website, not your application. Delete `tests/e2e/example.spec.ts` once you've confirmed that everything works.
+
+## Additional resources
+
+- [Playwright documentation: Installation](https://playwright.dev/docs/intro)
+- [Playwright documentation: Test configuration](https://playwright.dev/docs/test-configuration)
+- [Playwright documentation: UI mode](https://playwright.dev/docs/test-ui-mode)
+
+## Next steps
+
+Congratulations! You have installed and configured Playwright. Now you can write your first test:
+
+- [Writing a Playwright Test](/best-practices/end-to-end-testing/writing-playwright-test)
