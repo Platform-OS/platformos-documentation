@@ -83,6 +83,32 @@ Hello, World!
 Witaj świecie!
 ```
 
+## Translation file format
+
+Each translation file starts with a single top-level key: the language code (`en`, `pl`, `jp`, and so on). All translations for that language are nested under it. Nested keys are joined with dots to form the key you pass to the `t` filter, so `general.greeting` in the example above refers to `greeting` inside `general` inside `en`.
+
+The same format applies to translation files in modules, for example `modules/my_module/public/translations/en.yml`.
+
+### Empty files
+
+A translation file can be empty, or contain only the language code with nothing under it. Such a file is deployed as a file with no translations, so you can add a language file before you have anything to put in it:
+
+##### app/translations/pl.yml
+
+```yaml
+pl:
+```
+
+### What causes a deploy to fail
+
+The deploy fails, with an error naming the file, when a translation file:
+
+* Has a single value directly under the language code instead of keys and values, for example `en: Hello`. The error says that `'en' must contain translation keys and values`.
+* Contains an empty key, for example `'': Hello` under `en`. The error lists the key as `'' (key is empty)`.
+* Contains a key with whitespace or special characters such as `: ' " , ? ! @ # = ( ) [ ] { }`. Use letters, digits, `_` and `-` in key names, and dots only to separate nesting levels.
+* Contains a key longer than 255 characters, counting the full dotted key (for example `general.greeting`).
+* Defines the same key for the same language as another translation file.
+
 ## Arrays
 
 Inside YAML, it is possible to include any data structure that is usable in JSON, including arrays.
