@@ -1,0 +1,16 @@
+---
+converter: markdown
+metadata:
+  title: "Private stacks: a translation file with nothing under its language code no longer breaks app export"
+  description: December 19, 2026
+  skip_contribute_button: true
+  last_edit: false
+slug: release-notes/19-DEC-26
+---
+
+#### {{ page.metadata.description }}
+
+<h4 class="release-note release-note__fixed">FIXED</h4>
+
+* **A [translation file](/developer-guide/translations/multilanguage-page) with nothing under its language code no longer breaks app export**: Deploying an empty translation file, or one that contains only the language code (such as `pl:`), stored an unusable translation, and from then on every full app export of the Instance (for example `pos-cli pull` or an Instance backup) failed with `no implicit conversion of nil into Hash`. Such files now deploy as "no translations", and app exports skip a translation already stored this way, so affected Instances can export again without any clean-up. A translation file with a single value under the language code (such as `en: Hello`) or with an empty translation key now fails the deploy with an error naming the file, instead of being accepted; put your translations under the language code as `key: value` pairs.
+  <br>_Deployed to: Production (private stacks)._
