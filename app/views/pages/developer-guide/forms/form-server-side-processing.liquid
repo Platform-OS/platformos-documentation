@@ -28,7 +28,7 @@ The next step is authorization using [Authorization Policies](/developer-guide/a
 
 ## 4. Resource Owner authorization
 
-Once all authorization policies pass, the next check is authorization for the [Resource Owner](/developer-guide/forms/form-configuration#resource_owner) property. It checks if the currently logged in user has access to the resource with given `id`. If it fails, the server returns a 404 error.
+Once all authorization policies pass, the next check is authorization for the [Resource Owner](/developer-guide/forms/form-configuration#resource_owner) property. It checks if the currently logged in user has access to the resource with given `id`. If it fails, the server returns a 403 error and renders your [custom 403 page](/developer-guide/pages/custom-error-pages) if you have one. This includes a visitor who is not logged in submitting a form with `resource_owner` set to `self` or `creator`, and a logged in user trying to update or delete another user's resource. The response is the same whether or not a resource with the given `id` exists.
 
 {% include 'alert/note', content: 'Resource Owner is only relevant for update / delete. It does not matter for create, as there is no resource at that time.' %}
 
