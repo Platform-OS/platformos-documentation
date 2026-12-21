@@ -1,0 +1,393 @@
+---
+converter: markdown
+metadata:
+  title: Tests Module
+  description: The tests module is a testing framework for writing and running unit tests in Liquid on platformOS, with assertions, a test runner and a sent emails preview.
+  toc: true
+---
+
+The **tests module** (`pos-module-tests`) provides a simple testing framework for writing and running tests in Liquid on platformOS. Use it to add unit tests to your [commands](/developer-guide/modules/platformos-modules/core#commands-and-business-logic) and queries, so that changes to your business logic don't introduce regressions. It includes assertions, a test runner you can call from the browser or from CI, and a preview of emails sent by your application.
+
+{% include 'alert/note', content: 'For security reasons, the test runner only works in staging and development environments.' %}
+
+## Installation
+
+The tests module is available on the [Partner Portal Modules Marketplace](https://partners.platformos.com/marketplace/pos_modules/130).
+
+### Prerequisites
+
+* [pos-cli](/developer-guide/pos-cli/pos-cli) installed
+* A platformOS instance in a staging or development environment
+
+### Installation steps
+
+1. Navigate to the root directory of your project.
+2. Run the installation command:
+
+```bash
+pos-cli modules install tests
+```
+
+3. Deploy to your instance:
+
+```bash
+pos-cli deploy staging
+```
+
+The installation command creates or updates the `pos-module.json` file in your project root, which tracks the modules your project uses.
+
+The tests module has no dependencies.
+
+## Writing tests
+
+Place your test files in the `app/lib/test/` directory, with the `_test.liquid` suffix, for example `app/lib/test/user_create_test.liquid`. Modules can ship their own tests in the same way, for example in `modules/my_module/public/lib/test/`.
+
+Each test receives a `contract` object that collects the results. Pass the contract through assertions: each assertion increments the number of checks and registers an error if its condition is not met. Every test should call at least one assertion.
+
+{% raw %}
+```liquid
+{% liquid
+  assign data = '{ "email": "test@example.com" }' | parse_json
+  function result = 'commands/users/create', object: data
+
+  function contract = 'modules/tests/assertions/valid_object', contract: contract, object: result, field_name: 'user_create'
+  function contract = 'modules/tests/assertions/equal', contract: contract, given: result.email, expected: 'test@example.com', field_name: 'email'
+%}
+```
+{% endraw %}
+
+If a test raises an error, the error is recorded for that test, and the remaining tests still run and report their results.
+
+## Assertions
+
+All assertions take the `contract` parameter (the test contract object) and the `field_name` parameter (a snake_case identifier for the assertion, used in the test report). They return the updated contract. Call them with `modules/tests/assertions/<name>`.
+
+### equal
+
+Checks that the `given` value equals the `expected` value.
+
+**Parameters:** `contract`, `field_name`, `given`, `expected`
+
+**File:** `modules/tests/public/lib/assertions/equal.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  function contract = 'modules/tests/assertions/equal', contract: contract, given: user.name, expected: 'John', field_name: 'user_name'
+%}
+```
+{% endraw %}
+
+### blank
+
+Checks that `object[field_name]` is blank.
+
+**Parameters:** `contract`, `field_name`, `object`
+
+**File:** `modules/tests/public/lib/assertions/blank.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign result = '{ "error": null }' | parse_json
+  function contract = 'modules/tests/assertions/blank', contract: contract, object: result, field_name: 'error'
+%}
+```
+{% endraw %}
+
+### presence
+
+Checks that `object[field_name]` is present (not blank).
+
+**Parameters:** `contract`, `field_name`, `object`
+
+**File:** `modules/tests/public/lib/assertions/presence.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign user = '{ "id": "123", "name": "John" }' | parse_json
+  function contract = 'modules/tests/assertions/presence', contract: contract, object: user, field_name: 'id'
+%}
+```
+{% endraw %}
+
+### not presence
+
+Checks that `object[field_name]` is not present (is blank). Call it as `modules/tests/assertions/not_presence`.
+
+**Parameters:** `contract`, `field_name`, `object`
+
+**File:** `modules/tests/public/lib/assertions/not_presence.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign result = '{ "deleted_at": null }' | parse_json
+  function contract = 'modules/tests/assertions/not_presence', contract: contract, object: result, field_name: 'deleted_at'
+%}
+```
+{% endraw %}
+
+### valid object
+
+Checks that `object.valid` is `true`. Useful for validating command results. If the check fails, the object errors are included in the report. Call it as `modules/tests/assertions/valid_object`.
+
+**Parameters:** `contract`, `field_name`, `object`
+
+**File:** `modules/tests/public/lib/assertions/valid_object.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  function result = 'commands/users/create', object: user_data
+  function contract = 'modules/tests/assertions/valid_object', contract: contract, object: result, field_name: 'user_create'
+%}
+```
+{% endraw %}
+
+### not valid object
+
+Checks that `object.valid` is not `true`. Call it as `modules/tests/assertions/not_valid_object`.
+
+**Parameters:** `contract`, `field_name`, `object`
+
+**File:** `modules/tests/public/lib/assertions/not_valid_object.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign invalid_data = '{ "email": "" }' | parse_json
+  function result = 'commands/users/create', object: invalid_data
+  function contract = 'modules/tests/assertions/not_valid_object', contract: contract, object: result, field_name: 'invalid_user_create'
+%}
+```
+{% endraw %}
+
+### invalid object
+
+Checks that `object.valid` is falsy. It is similar to `not_valid_object`, but checks for a falsy value rather than a value that is not `true`. Call it as `modules/tests/assertions/invalid_object`.
+
+**Parameters:** `contract`, `field_name`, `object`
+
+**File:** `modules/tests/public/lib/assertions/invalid_object.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign invalid_data = '{ "email": "invalid" }' | parse_json
+  function result = 'commands/users/create', object: invalid_data
+  function contract = 'modules/tests/assertions/invalid_object', contract: contract, object: result, field_name: 'should_be_invalid'
+%}
+```
+{% endraw %}
+
+### object contains object
+
+Checks that the `given` object contains all key-value pairs from `object_contains`. Errors are reported for each missing key or mismatched value. Call it as `modules/tests/assertions/object_contains_object`.
+
+**Parameters:** `contract`, `field_name`, `given`, `object_contains`
+
+**File:** `modules/tests/public/lib/assertions/object_contains_object.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign user = '{ "id": "123", "name": "John", "role": "admin" }' | parse_json
+  assign expected_values = '{ "name": "John", "role": "admin" }' | parse_json
+  function contract = 'modules/tests/assertions/object_contains_object', contract: contract, given: user, object_contains: expected_values, field_name: 'user_attributes'
+%}
+```
+{% endraw %}
+
+### true
+
+Checks that a value is truthy. You can either check `object[field_name]` or pass the `value` directly.
+
+**Parameters:** `contract`, `field_name`, `object` (optional), `value` (optional)
+
+**File:** `modules/tests/public/lib/assertions/true.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign result = '{ "active": true }' | parse_json
+  function contract = 'modules/tests/assertions/true', contract: contract, object: result, field_name: 'active'
+
+  # Or with a direct value:
+  assign is_valid = true
+  function contract = 'modules/tests/assertions/true', contract: contract, value: is_valid, field_name: 'is_valid'
+%}
+```
+{% endraw %}
+
+### not true
+
+Checks that a value is falsy. You can either check `object[field_name]` or pass the `value` directly. Call it as `modules/tests/assertions/not_true`.
+
+**Parameters:** `contract`, `field_name`, `object` (optional), `value` (optional)
+
+**File:** `modules/tests/public/lib/assertions/not_true.liquid`
+
+{% raw %}
+```liquid
+{% liquid
+  assign result = '{ "deleted": false }' | parse_json
+  function contract = 'modules/tests/assertions/not_true', contract: contract, object: result, field_name: 'deleted'
+
+  # Or with a direct value:
+  assign has_errors = false
+  function contract = 'modules/tests/assertions/not_true', contract: contract, value: has_errors, field_name: 'has_errors'
+%}
+```
+{% endraw %}
+
+### Custom assertions
+
+If the built-in assertions don't cover your use case, register errors yourself with the `modules/tests/helpers/register_error` helper (`modules/tests/public/lib/helpers/register_error.liquid`):
+
+{% raw %}
+```liquid
+{% liquid
+  assign actual_count = items | size
+  if actual_count < 5
+    assign message = 'Expected at least 5 items, got ' | append: actual_count
+    function contract = 'modules/tests/helpers/register_error', contract: contract, field_name: 'items_count', message: message
+  endif
+%}
+```
+{% endraw %}
+
+The `register_error` helper accepts:
+
+* `contract`: The test contract object.
+* `field_name`: The identifier of the assertion (snake_case).
+* `message`: The error message to display.
+* `key` (optional): A translation key to resolve into the message.
+
+## Running tests
+
+### Endpoints
+
+The module exposes the following endpoints:
+
+| Endpoint | Formats | Parameters | Description |
+|---|---|---|---|
+| `/_tests` | html, js | `name` | Lists all available test files. |
+| `/_tests/run` | html, js | `formatter`, `name` | Runs tests and returns the results. |
+| `/_tests/run_async` | html, js | | Runs tests asynchronously in the background and returns the test identifier. |
+| `/_tests/sent_mails` | html | `page` | Lists all sent emails (paginated). |
+| `/_tests/sent_mails/:id` | html | | Shows the details of a specific sent email. |
+
+Append a format extension to the endpoint URL to choose the output format:
+
+* `.html` (default): HTML output.
+* `.js`: JSON output. For example, `/_tests/run.js` returns the results as JSON.
+
+The JSON response for `/_tests.js` looks like this:
+
+```json
+[
+  {
+    "name": "test/examples/assertions_test",
+    "url": "/_tests/run.js?name=test/examples/assertions_test"
+  }
+]
+```
+
+If any test fails, `/_tests/run` responds with the HTTP status 500.
+
+### Parameters for the run endpoint
+
+| Parameter | Description |
+|---|---|
+| `formatter` | The output format: `text` or `html` (default). |
+| `name` | Runs only the tests whose path matches the given partial path. |
+
+The `name` parameter accepts the path of the test partial relative to `app/lib/`, including the `_test` suffix but without the `.liquid` extension.
+
+For example, to run `app/lib/test/examples/assertions_test.liquid`:
+
+```
+/_tests/run?name=test/examples/assertions_test
+```
+
+To run `modules/my_module/public/lib/test/examples/assertions_test.liquid`:
+
+```
+/_tests/run?name=modules/my_module/test/examples/assertions_test
+```
+
+### Running tests with curl
+
+```bash
+# Run all tests and get a JSON response
+curl https://your-instance.staging.oregon.platform-os.com/_tests/run.js
+
+# Run a specific test
+curl "https://your-instance.staging.oregon.platform-os.com/_tests/run.js?name=test/examples/assertions_test"
+
+# List all available tests as JSON
+curl https://your-instance.staging.oregon.platform-os.com/_tests.js
+```
+
+### Running tests in CI
+
+You can run tests in CI/CD pipelines with pos-cli:
+
+```bash
+pos-cli test run staging
+```
+
+This command:
+
+* Calls the `/_tests/run_async.js` endpoint to start the tests in the background.
+* Polls the logs for the test results.
+* Exits with code 0 if all tests pass, or a non-zero code if any test fails.
+
+To run specific tests, pass the test name:
+
+```bash
+pos-cli test run staging test/user_test
+```
+
+Logs generated during a test run use a unique test name as their type, which lets pos-cli identify and display the results of that run.
+
+To learn how to run tests on dedicated instances for each pull request, see [CI/CD](/developer-guide/ci-cd/ci-cd).
+
+## Testing emails
+
+The module lets you inspect emails sent by your application, for example during test execution.
+
+### Viewing sent emails
+
+Go to `/_tests/sent_mails` to see a paginated list of all sent emails. To view the details of a specific email, click it or go to `/_tests/sent_mails/:id`.
+
+Sent emails can contain password reset and verification links, so by default only a signed-in user with the `superadmin` role (from the [user module](/developer-guide/modules/platformos-modules/user)) can open these pages, and only in staging and development environments. If your browser tests need to read the mailbox without signing in, and the instance holds no real accounts, set the `modules/tests/SENT_MAILS_PUBLIC` constant to `true` to allow anonymous access.
+
+### Example: Testing email sending
+
+{% raw %}
+```liquid
+{% liquid
+  # Trigger an action that sends an email
+  function result = 'commands/users/send_welcome_email', user_id: user.id
+  function contract = 'modules/tests/assertions/valid_object', contract: contract, object: result, field_name: 'send_email'
+
+  # Then check /_tests/sent_mails to verify that the email was sent correctly
+%}
+```
+{% endraw %}
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-tests).
+
+## Related topics
+
+* [platformOS Modules](/developer-guide/modules/platformos-modules)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Testing validation logic in the Contact Us tutorial](/get-started/contact-us-tutorial/testing-contact-create-command)
+* [Testing](/best-practices/qa/testing)
+* [CI/CD](/developer-guide/ci-cd/ci-cd)

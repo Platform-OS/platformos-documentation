@@ -1,0 +1,467 @@
+---
+converter: markdown
+metadata:
+  title: MCP Module
+  description: The MCP module turns a platformOS instance into a governed Model Context Protocol server that AI agents can use to read data and run your business logic.
+  toc: true
+---
+
+The **MCP module** turns your platformOS instance into a governed [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server. External agents, such as Claude, ChatGPT, or a partner's internal agent, can read your instance's data and invoke its business logic through an interface that is typed, identity-bound, authorized, reversible, and attested.
+
+MCP itself does not define a control layer between what an agent intends to do and the system action it triggers. platformOS already provides the building blocks for such a layer: named authorization policies, transactions with rollback, a typed GraphQL schema, and durable records. The MCP module assembles these primitives into an MCP surface. It is **not** a way to expose GraphQL to a large language model; preventing that is exactly what the module is designed for.
+
+{% include 'alert/note', content: 'This module lets agents work with the data and logic of your application. It is different from the MCP servers you use while developing a platformOS application, which are described in <a href="/developer-guide/ai/mcp-servers">MCP Servers</a>.' %}
+
+## Overview
+
+The module is built in two layers:
+
+* **Layer 1: the engine (this module).** It is identical on every instance and contains no business logic: JSON-RPC transport, identity and access control, JSON Schema validation, named-policy authorization, rate limiting, transaction-wrapped execution, idempotency, a human-in-the-loop approval gate, a hash-chained attestation ledger, discovery of tools, resources and prompts, error mapping, the operator console, an eval harness, and a tool scaffolder.
+* **Layer 2: your application's tools.** They are unique to each instance. Your application declares its own tools, authorization policies, prompts, and connection instructions, so all business meaning lives here. These are lib partials under `app/lib/mcp/`, referenced by the logical namespace `mcp/...`:
+
+```
+app/lib/mcp/
+  registry.liquid                # explicit [{name, path}] list of tools to serve
+  instructions.liquid            # house rules sent on initialize / server/discover
+  tools/<name>/manifest.liquid   # a tool's declaration (name, schema, policy, handler)
+  tools/<name>/call.liquid       # the tool's handler
+  policies/<name>.liquid         # a named authorization policy
+  prompts.liquid                 # [{name, description, arguments, template}] prompt list
+  prompts/<name>.liquid          # a prompt template (renders text from arguments)
+app/graphql/mcp/<name>.graphql   # queries/mutations a handler calls
+```
+
+After installation, the engine is inert but armed: the endpoint is live, authentication is wired, and the tables exist, but no tools are served until your application registers them. The engine does not reference any business module in its code. It depends only on the [user module](/developer-guide/modules/platformos-modules/user), which provides accounts, sign-in, and RBAC for the web consoles and the built-in policies.
+
+## Installation
+
+Install the module with pos-cli:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli modules install mcp
+</code></pre>
+
+The module depends on:
+
+* [Core module](/developer-guide/modules/platformos-modules/core)
+* [User module](/developer-guide/modules/platformos-modules/user)
+
+The engine uses only platform primitives: `digest: 'sha256'`, `transaction` and `rollback`, `jwt_decode`, `response_status` and `response_headers`, records, constants, and `pos-cli generate` for the scaffolder.
+
+After installing, complete these steps:
+
+1. Map the module permissions to roles in your application, as described in [Access control and operators](#access-control-and-operators). This step is required.
+2. Optionally, override the default configuration with the `MCP_CONFIG` constant, as described in [Configuration](#configuration).
+3. Author and register your tools, as described in [Authoring a tool](#authoring-a-tool).
+
+## Endpoints
+
+| Path | Purpose |
+|---|---|
+| `POST /mcp` | JSON-RPC 2.0 MCP endpoint. Supports two protocol versions: `2025-06-18` (with the `initialize` handshake) and `2026-07-28` (version sent with each request). |
+| `GET` / `DELETE /mcp` | Returns `405` with `Allow: POST` (no SSE stream, no sessions). |
+| `GET /mcp-health` | Liveness and readiness probe. Returns `{status, checks:{config,database}}` with `200` or `503`. Public and cheap. |
+| `GET /.well-known/oauth-protected-resource` | OAuth protected resource metadata (RFC 9728). |
+| `GET /.well-known/oauth-authorization-server` | OAuth authorization server metadata (RFC 8414). |
+| `/oauth/authorize`, `POST /oauth/token`, `POST /oauth/register`, `POST /oauth/revoke` | Built-in OAuth 2.1 server. See [OAuth authorization server](#oauth-authorization-server). |
+| `/mcp-tools` | Token console. Members with the `mcp.tokens.manage` permission mint and revoke bearer tokens. |
+| `/mcp-admin` | Operator console: ledger, metrics, approvals, access management, registry, eval. |
+| `/mcp-admin/approve`, `/mcp-admin/reject` (POST) | The operator decides on a pending tool call approval. |
+| `/mcp-admin/reject-principal` (POST) | The operator rejects every pending approval for one principal at once (queue drain). |
+| `/mcp-admin/access` (POST) | The operator grants or revokes a member's access or role. |
+| `/mcp-admin/token-revoke` (POST) | Operator kill switch: revokes any bearer token by ID. |
+| `/mcp-admin/eval` (POST) | The operator runs the tool surface eval. |
+| `/mcp-admin/ledger-export.json` (GET) | Paginated JSON export of the ledger for operators. Honors the active filters and is capped. |
+
+**Supported RPC methods:**
+
+* In both protocol versions: `tools/list`, `tools/call`, `resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`, `prompts/get`.
+* In `2025-06-18` only: `initialize`, `ping`, `logging/setLevel`.
+* In `2026-07-28` only: `server/discover`, and the Tasks extension (`tasks/get`, `tasks/update`, `tasks/cancel`) for calls that wait for approval.
+* The built-in `mcp_approval_status` tool lets an agent poll a pending approval without the Tasks extension.
+
+## Configuration
+
+Configuration has two parts:
+
+* **Defaults** defined in code in `modules/mcp/public/lib/helpers/config.liquid`. They travel with the module.
+* **Per-instance overrides** in a single platformOS constant, `MCP_CONFIG`. It holds a JSON object that is shallow-merged over the defaults, with a nested merge for `defaults` and `resources`. The value lives in the encrypted constant store and is read on every request, so you don't need to redeploy after changing it.
+
+### Overridable keys
+
+| Key | Default | Controls |
+|---|---|---|
+| `server_name` | `pos-module-mcp` | `serverInfo.name` and the `claude mcp add <name>` alias shown on `/mcp-tools`. |
+| `tools_list_scope` | `open` | `open` advertises every tool to any caller (the MCP default of open discovery). `principal` limits `tools/list` to the tools the caller may actually call, so restricted tools are not disclosed to unauthorized or anonymous callers. Execution is authorized for each call either way. |
+| `approval_enforced` | `true` | Whether the human-in-the-loop gate is enforced. `false` lets a `requires_approval` tool run inline like any other mutating tool; the manifest is unchanged, so `tools/list` still describes the tool as it is. Only an explicit `false` turns the gate off. The value is read at the gate on every request, never from the cached registry, so turning it back on takes effect on the next call. |
+| `approval_partial` | `mcp/approval` | An application partial that answers the same question as `{ enforced: boolean }` and is consulted **before** `approval_enforced`. Use it when your own admins switch the gate in your application's screens, so the engine never reads your tables and your application never rewrites the constant. It receives `tool_name`, so your application can gate some tools and not others. A partial that does not declare the parameter answers for every tool. If the partial is absent, raises an error, or returns anything other than a boolean, `approval_enforced` is used. |
+| `defaults.rate_limit_per_min` | `60` | Per-token, fixed-window rate limit per minute. Each agent's token or OAuth grant has its own bucket. |
+| `defaults.rate_limit_per_principal_per_min` | `180` | Per-principal, fixed-window rate limit per minute across all of a person's tokens and OAuth grants, so minting more tokens does not raise it. `0` disables it. |
+| `defaults.max_input_bytes` | `65536` | Request body size cap. |
+| `defaults.max_schema_depth` | `5` | Nesting cap for argument validation. |
+| `defaults.idempotency_window_seconds` | `86400` | How long an idempotency key can be replayed. |
+| `defaults.approval_window_seconds` | `604800` | How long a pending approval can be acted on. |
+| `defaults.approval_max_pending_per_principal` | `3` | Maximum number of non-expired pending approvals per principal (queue flood cap). |
+| `defaults.max_output_schema_depth` | `8` | Nesting cap for a tool's declared `output_schema` and for validating results against it. |
+| `defaults.task_poll_interval_ms` | `30000` | `pollIntervalMs` suggested to Tasks extension clients. |
+| `defaults.abuse_threshold` / `defaults.abuse_window_seconds` | `20` / `300` | The number of violations made with one token within the rolling window that automatically suspends (revokes) **that token only**. The person's other tokens keep working. `0` disables it. |
+| `resources.expose_markdown_pages` | `false` | Turns markdown page resources on or off. Only pages that declare `handler: markdown` in their front matter are exposed; a Liquid page is never served as a resource. A page with `authorization_policies` is never exposed, to any caller (see [Resources](#resources)). |
+| `resources.markdown_page_prefixes` | `["docs"]` | Allowlist of slug prefixes exposed as resources, matched on a `/` boundary. |
+| `oauth.*` | see [OAuth authorization server](#oauth-authorization-server) | Built-in authorization server settings. |
+| `registry_partial` / `policy_prefix` / `instructions_partial` / `prompts_partial` / `resources_partial` | `mcp/registry`, `mcp/policies`, `mcp/instructions`, `mcp/prompts`, `mcp/resources` | Paths of the Layer 2 hooks. |
+| `oauth_consent_partial` / `oauth_approved_partial` | `mcp/oauth/consent`, `mcp/oauth/approved` | Application fields shown on the OAuth approval page, and the step run after the person approves. |
+
+### Setting the constant
+
+You can set the `MCP_CONFIG` constant interactively with pos-cli, with GraphQL, or in the Partner Portal (instance, then Constants):
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli constants set &lt;env&gt;
+</code></pre>
+
+```graphql
+mutation { constant_set(name: "MCP_CONFIG", value: "{...}") { name } }
+```
+
+For example, to brand the server, raise the rate limit, and expose documentation pages in one object:
+
+```json
+{ "server_name": "acme-community",
+  "defaults": { "rate_limit_per_min": 120 },
+  "resources": { "expose_markdown_pages": true, "markdown_page_prefixes": ["docs","help"] } }
+```
+
+## Authoring a tool
+
+A tool is the unit of functionality you expose to agents. You can scaffold a draft with the generator or write it by hand.
+
+### Scaffolding a draft
+
+The module ships a `pos-cli generate` generator with three modes:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli generate list   # shows: tool → modules/mcp/generators/tool
+
+# read: search a table by keyword
+pos-cli generate run modules/mcp/generators/tool find_listings \
+  --op read --table modules/marketplace/listing
+
+# create: write records directly to a table (raw record_create)
+pos-cli generate run modules/mcp/generators/tool create_listing \
+  title:string price_minor:integer --op create --table modules/marketplace/listing
+
+# command: wrap an existing application command
+pos-cli generate run modules/mcp/generators/tool create_event_governed \
+  --op command --command modules/community/commands/events/create
+</code></pre>
+
+What each mode is based on:
+
+* **`read` and `create`** scaffold from a **table** (`--table`) and its fields. The handler talks to `records` or `record_create` directly. This is fast, but bypasses your business logic.
+* **`command`** scaffolds from an **application command** (`--command`). The handler builds an object from the input fields and invokes that command's build, check, and execute pipeline, so the tool gets the **same guardrails as your application's own UI**: validations, relationships, and feed events. This is the recommended mode for anything non-trivial. No `.graphql` file is generated, because the command owns its own queries. See [Commands and business logic](/developer-guide/modules/platformos-modules/core#commands-and-business-logic) in the core module.
+
+**Field auto-discovery in command mode:** if you omit the field list, the generator reads the command's `build` source, extracts the `object.<key>` accessors it uses, filters out system-set keys (`id`, `uuid`, `*_uuid`, `c__*`), and infers types by name (`*_date` and `*_at` become datetime, `is_` and `commentable` become boolean, `*_count` and `*_minor` become integer). Treat the result as a suggestion to review: types are inferred and computed keys may be missed, so the draft prints the discovered fields and flags them for review. Explicit `name:type` arguments always take precedence. The generated handler also contains TODOs for the three things only you know: how arguments map to object keys, the identity parameter the command needs (for example, `profile` resolved from `principal.user_id`), and which fields to return on success.
+
+All three modes produce a **draft**. Its `authorization_policy` is intentionally empty. An empty policy fails the manifest meta-schema, so the tool is excluded from the registry until a person sets a policy, tightens the schema, decides on `requires_approval`, and registers the tool. The generator never modifies `mcp/registry`. On first run, pos-cli asks to install the generator's runtime dependency, just like for any other platformOS generator.
+
+### Writing a tool by hand
+
+1. Create `app/lib/mcp/tools/<name>/manifest.liquid` that returns the manifest:
+
+{% raw %}
+```liquid
+{% liquid
+  assign m = {}
+  assign m['name'] = 'search_events'
+  assign m['version'] = '1.0.0'
+  assign m['description'] = 'Search published events by keyword.'   # model-read; reviewed
+  assign m['input_schema'] = {"type":"object","additionalProperties":false,"required":["query"],"properties":{"query":{"type":"string","maxLength":80}}}
+  assign m['mutating'] = false            # true → runs in a transaction
+  assign m['authorization_policy'] = 'public_read'   # REQUIRED — no implicit allow
+  assign m['requires_approval'] = false   # true → human-in-the-loop gate
+  assign m['idempotent'] = false          # true → honor an idempotency key
+  assign m['handler'] = 'mcp/tools/search_events/call'
+  return m
+%}
+```
+{% endraw %}
+
+2. Create the handler, `app/lib/mcp/tools/<name>/call.liquid`. It receives the validated `arguments`, `principal`, `agent`, and `context_meta`, and returns `{ ok, result?, subject?, error? }`. Follow these rules in every handler:
+   * Pass arguments as typed GraphQL variables. Never interpolate them into strings.
+   * Never fetch a URL supplied by the agent.
+   * Never write to the ledger directly.
+
+3. Register the tool in `app/lib/mcp/registry.liquid`:
+
+{% raw %}
+```liquid
+assign e = {}
+assign e['name'] = 'search_events'
+assign e['path'] = 'mcp/tools/search_events'
+assign tools = tools | array_add: e
+```
+{% endraw %}
+
+A tool is served only if it is **registered and** its manifest passes the meta-schema. A manifest without an `authorization_policy` or with an unsupported JSON Schema keyword is excluded and logged; it is never served in a degraded form.
+
+### Supported input schema
+
+The `input_schema` supports this subset of JSON Schema:
+
+* `type` (`object`, `string`, `integer`, `number`, `boolean`, `array`)
+* `required`, `properties`, `additionalProperties` (always forced to `false`)
+* `enum`
+* `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`
+* `minLength`, `maxLength`, `pattern`
+* `items`, `minItems`, `maxItems`
+* `format` (`date`, `date-time`, `email`, `uuid`)
+
+Validation is strict: values are not coerced.
+
+### Authorization policies
+
+An authorization policy is a partial in `app/lib/mcp/policies/<name>.liquid` that returns `true` or `false`, or `{ allow, reason }`. It receives `principal`, `agent`, `arguments`, `tool`, and `delegation_mode`, and is evaluated against the **principal**. Policies fail closed: a missing, erroring, or malformed policy denies the call.
+
+The module ships two policies:
+
+* `public_read`: an explicit allow for any authenticated principal.
+* `admin_only`: checks that the principal's profile has the `mcp.admin` permission. It uses `modules/mcp/queries/principal/can`, which your own policies can call with any permission.
+
+These MCP policies are separate from platformOS [authorization policies](/developer-guide/authorization-policy/authorization-policy) attached to pages and forms.
+
+### Connection instructions
+
+`app/lib/mcp/instructions.liquid` returns the house rules string sent on `initialize` and `server/discover`. If you don't provide it, the engine falls back to a default. Clients may skip both methods, so rules an agent must follow also belong in tool descriptions. The instructions are read by the model, so review them as security-relevant text.
+
+## Mutating tools
+
+Tools that change data get three additional safeguards: transactions, idempotency, and approval.
+
+### Transactions
+
+When a tool declares `mutating: true`, the handler and its ledger attestation run inside a single {% raw %}`{% transaction %}`{% endraw %} block. On success, both commit together. If the handler fails or raises an error, or the ledger append fails, everything is rolled back, so no partial state remains, and a `rolled_back` entry is still recorded. This reversibility is what makes it reasonable to let an agent write data.
+
+### Idempotency
+
+When a tool declares `idempotent: true`, a client can send `params._meta.idempotencyKey`. A retry with the same key (for the same principal and tool) replays the original result instead of running the tool again. Sending the same key with different arguments returns `409`.
+
+For mutating tools, the idempotency record is committed inside the transaction, so a mutation can never be committed without its replay record, and concurrent retries with the same key are serialized so that only one of them runs. If the handler succeeds but the transaction is rolled back, the agent receives `isError: true`, never a success.
+
+### Human approval
+
+When a tool declares `requires_approval: true`, it never runs inline. The call records the intent and returns an opaque **handle** with the status `pending_approval`. An operator reviews the arguments and approves the call in `/mcp-admin`. The tool then runs **as the original principal**: the call is validated and authorized again, and the requesting token must still be active and allowed to use the tool. The execution ledger entry is linked to the request by `request_id`. Every other outcome (rejected, bulk-rejected, withdrawn, expired, or refused at execution) is recorded in the ledger the same way, together with who decided. The agent polls the built-in `mcp_approval_status` tool with the handle.
+
+This keeps high-impact actions out of autonomous execution. The approval queue is protected against flooding:
+
+* A duplicate pending request (same principal and identical argument hash) returns the existing handle instead of creating a new one.
+* Each principal can have at most `approval_max_pending_per_principal` non-expired pending approvals (3 by default). Excess requests are refused with `queue_full`.
+* Both cases are attested (`approval_duplicate` and `approval_throttled`) and counted as violations.
+* An operator can drain a principal's whole queue in one action from the console.
+
+## Calling tools from inside the app
+
+Code running inside your application, for example an in-app assistant that acts as one of a person's agents, can call tools under the same governance as an MCP client, without HTTP or a token:
+
+{% raw %}
+```liquid
+{% liquid
+  assign principal = { "id": "user:42", "user_id": "42" }
+  assign agent = { "id": "Assistant", "client_id": "app-assistant" }
+  function tools = 'modules/mcp/queries/registry/for_agent', principal: principal, agent: agent
+  function out = 'modules/mcp/commands/execute/invoke', tool_name: 'search_events', arguments: args, principal: principal, agent: agent
+%}
+```
+{% endraw %}
+
+* `modules/mcp/queries/registry/for_agent` lists the tools that the policy admits for this principal and agent (evaluated with empty arguments) and that the agent's `allowed_tools` include, in the `tools/list` format, ready to offer to a model.
+* `modules/mcp/commands/execute/invoke` resolves the tool, validates the arguments strictly, evaluates the policy with the real arguments, runs the handler (mutating tools in one transaction with their ledger entry), and writes the ledger. It returns `{ result }` (a tool result; invalid arguments and handler errors are `isError` results) or `{ error: { code, message } }` (unknown tool `-32602`, denied `-32001`), plus `outcome` and `request_id`.
+* You are responsible for the identity you pass: `invoke` trusts it, just as `tools/call` trusts a verified token. Token checks, OAuth scopes, rate limits, the abuse counter, idempotency, and Tasks apply only to HTTP clients and are skipped. A `requires_approval` tool is refused in-process and never queued.
+
+## Prompts
+
+Prompts are reusable, parameterized templates that the server offers to agents. `app/lib/mcp/prompts.liquid` returns `[{ name, title?, description, arguments, template }]`. Each `template` is a partial (`app/lib/mcp/prompts/<name>.liquid`) that receives `arguments` and returns the prompt text (one user message) or an array of messages. Prompts are served through `prompts/list` and `prompts/get`; the presence of required arguments is enforced.
+
+{% include 'alert/tip', content: 'Interpolate argument values in prompt templates with the <code>append</code> filter rather than an output tag, to avoid output escaping.' %}
+
+The prompts partial and every template also receive the caller as `principal` and `agent` (the same objects tool handlers get), or `nil` for both when the request has no bearer token. This means your application can offer prompts per person, for example prompts a person saved for themselves. A prompt not offered to the caller is unknown to `prompts/get`, and a signed-in `prompts/list` response is cached as `private`.
+
+## Resources
+
+Two sources serve the `resources/*` methods.
+
+### Markdown pages
+
+Markdown pages are exposed as `mcp+page:///<slug>` resources. They are off by default; turn them on with the `resources.*` keys in [Configuration](#configuration).
+
+* They are open to any caller, like the website. Anonymous callers can read them while `oauth.challenge_initialize` is off.
+* Only public pages are served. A page with `authorization_policies` in its front matter is never listed or read over MCP, whoever asks, because a page policy is evaluated for a website request (its session and parameters) and the engine cannot evaluate it for an MCP caller. To give agents content that is restricted on the website, serve it through the resource provider, which applies your access rules to the principal.
+* Page reads are not rate-limited or written to the ledger. They return only the page's raw markdown, never rendered Liquid output or data.
+
+### Resource provider
+
+Your application's resource provider, `app/lib/mcp/resources.liquid` (`resources_partial`), serves resources to signed-in callers only. It receives `operation`, `uri`, `cursor`, `principal`, and `agent`, and returns:
+
+| `operation` | Return value |
+|---|---|
+| `list` | `{ resources: [{ uri, name, title?, description?, mimeType?, size? }], next_cursor? }` |
+| `templates` | `{ resource_templates: [{ uriTemplate, name, title?, description?, mimeType? }] }` |
+| `read` | `{ contents: [{ uri, mimeType?, text or blob }] }`, or `nil` when the resource does not exist **or the caller may not read it** |
+
+The provider applies your application's own access rules for `principal`, just as a tool handler does; the engine cannot know them. Use your own URI scheme (for example `vault://...`). The `mcp+page:` scheme is reserved, and entries that use it or lack a `uri` or `uriTemplate` or a `name` are dropped. `next_cursor` is returned to the client as `nextCursor` and comes back as `cursor`.
+
+A `resources/read` of a provider URI runs the same controls as a tool call: automatic suspension, the per-token rate limit, the `mcp:read` scope, and a ledger entry (`method: resources/read`, with the URI hashed). "Not found" and "not allowed" produce the same answer, so a probe learns nothing. A provider that raises an error or returns malformed contents is logged and answered with a generic `-32603` error. For a signed-in caller, the lists and provider reads are cached as `private`.
+
+## Per-agent tool switches
+
+A person decides which tools each of their agents may use. The choice is stored against the person **and** the agent key (in the `mcp_agent_setting` table), not against a token, because an OAuth client gets a new access token on every refresh and a per-token choice would not survive it.
+
+The agent key is the OAuth `client_id` when there is one, otherwise the token label, otherwise the principal. Two manual tokens that a person labelled the same way are therefore deliberately treated as one agent.
+
+The stored row lists the tools that are **off**. A tool added to the registry later is available until someone switches it off. Storing the permitted set instead would make every tool added after the choice silently disappear from existing agents.
+
+The switches are enforced on every path that can run a tool: `tools/call`, in-process `invoke`, and an operator approving a call proposed earlier. They are also applied to `for_agent` and to a `principal`-scoped `tools/list`. An **open** `tools/list` is deliberately left unchanged: it carries a `public` cache hint, so narrowing it per caller would let one agent's list be cached and served to another. A switched-off tool is reported as not found, in the same way as a tool excluded by `allowed_tools`.
+
+Restrictions accumulate, and neither widens the other:
+
+```
+effective = registry ∩ (token.allowed_tools, when non-empty) − agent.disabled_tools
+```
+
+Your application can build its own settings panel with these operations, without reading the token table itself:
+
+| Operation | What it does |
+|---|---|
+| `modules/mcp/queries/agents/for_user` | Returns the person's agents, grouped by agent key, with kind, token count, last use, and the current switches. |
+| `modules/mcp/commands/agents/set_tools` | Takes the tools that should be **on** and stores the complement. Rejects a tool the registry does not serve and an agent that does not belong to the person. |
+| `modules/mcp/commands/agents/revoke` | Revokes every active token of one agent. The switches are kept, so reconnecting under the same name does not silently restore full access. |
+| `modules/mcp/commands/tokens/mint` | Connects an agent by minting a token. |
+
+Every operation takes the acting `user_id` and is scoped to it, so one person can never reach another person's agent by guessing a `client_id`.
+
+## Access control and operators
+
+Accounts, sign-in, and authorization come from the user module (see [RBAC authorization](/developer-guide/modules/platformos-modules/user#rbac-authorization)). The consoles resolve the signed-in user with `modules/user/helpers/current_profile` and protect every page with `modules/user/helpers/can_do_or_unauthorized`. Anonymous visitors are redirected to `/sessions/new` and brought back after signing in; signed-in users without the permission get a `403`.
+
+The engine checks two permissions:
+
+| Permission | Grants |
+|---|---|
+| `mcp.tokens.manage` | `/mcp-tools`: mint and revoke your own bearer tokens. |
+| `mcp.admin` | `/mcp-admin`: ledger, approvals, evals, token kill switch, granting access. |
+
+Map them to roles in your application's override of the user module permissions file, `app/modules/user/public/lib/queries/role_permissions/permissions.liquid`. The console grants and removes these two roles, so define both:
+
+```
+"mcp_user": ["mcp.tokens.manage"],
+"mcp_operator": ["mcp.tokens.manage", "mcp.admin"]
+```
+
+{% include 'alert/important', content: 'This step is required. Without it, the permission check logs a warning for the undefined roles and grants nothing, so only superadmins can use the consoles, mint tokens, or authorize OAuth clients, and members who were granted access in the console still get a 403.' %}
+
+The user module's `superadmin` role holds every permission, so a superadmin is always an operator. That is the first operator on a fresh instance. You can also append the role directly:
+
+{% raw %}
+```liquid
+{% function _ = 'modules/user/commands/profiles/roles/append', id: profile.id, role: 'mcp_operator' %}
+```
+{% endraw %}
+
+Operators grant and remove the `mcp_user` and `mcp_operator` roles by email on the **Tokens & access** tab of the console. Removing a member's access there also revokes all of their active tokens, so agents already connected with them are cut off immediately. If the role is removed in another way (directly on the user module profile, by another admin tool, or by deleting the user), the user's tokens also stop working, because every call checks `mcp.tokens.manage` again and answers `401` without it. Those token rows stay active, so restoring the role restores them; revoke them on the same tab to end them for good.
+
+### Tokens
+
+A bearer token is bound to a real platformOS user (the principal). Only its SHA-256 digest is stored; the raw token is shown once. Every call is authorized as that user, rate-limited, and attested. Users revoke their tokens on `/mcp-tools`. Tokens come either from `/mcp-tools` (manual tokens) or from the built-in OAuth server.
+
+### OAuth authorization server
+
+MCP clients that implement the [MCP authorization specification](https://modelcontextprotocol.io/specification/) can connect without a manually minted token. On a `401` response, they discover the instance's OAuth 2.1 authorization server, register (with a Client ID Metadata Document or Dynamic Client Registration), send the user through sign-in and a consent page at `/oauth/authorize`, and exchange the code (PKCE `S256`) at `/oauth/token`.
+
+* Access tokens last one hour and are bound to the client, to the instance's `/mcp` URL, and to a scope: `mcp:read`, plus `mcp:write` for mutating tools.
+* Refresh tokens rotate and last 30 days. A grant ends 90 days after it was authorized.
+* Authorizing a client requires the same `mcp.tokens.manage` permission as minting a token.
+* Each OAuth grant appears in the user's `/mcp-tools` list and in the operator's token list, where it can be revoked like a manual token.
+
+The authorization server is on by default. To turn it off, so that only manual tokens work, set:
+
+```json
+{ "oauth": { "authorization_server": false } }
+```
+
+An external authorization server is not supported yet.
+
+### Operator console
+
+The operator console at `/mcp-admin` requires the `mcp.admin` permission. It is a tabbed console (Overview, Approvals, Tokens & access, Ledger, Tools & config) that preserves context when you switch tabs. It shows:
+
+* the hash chain verification status
+* metrics: calls, denial and rollback rate, schema rejections, rate-limited calls, approval throttling and duplicates, calls by tool
+* **pending approvals**, each with the full arguments it will run with, with approve and reject actions and a per-principal bulk drain
+* **active tokens**, with an abuse watchlist (violation count per token) and one-click revoke
+* **MCP access**: approve requests, make a member an admin or user, revoke, grant by ID
+* **registered tools** (name, version, read or write, approval, policy) and excluded manifests
+* the **tool surface eval**, with a Run button and the latest result
+* a filterable ledger with security quick filters and a paginated JSON export
+
+## Security posture
+
+* **No implicit allow.** A tool without a policy is invalid. There is no default permit path and no generic execution tool.
+* **Strict validation.** Arguments are type-checked without coercion. Unknown keys and out-of-range values are rejected before any handler runs.
+* **Reversibility.** Mutating tools are wrapped in a transaction, and a failure rolls back atomically.
+* **Hash-chained ledger.** Every outcome after authentication, allowed or denied, is a hash-chained entry (`entry_hash = sha256(canonical(payload) || prev_hash)`). Arguments are stored as a hash, never raw. Chain verification detects an edit, a deletion (including of the newest entries), a backdate, or a reorder made to the ledger table alone. The hash has no key and the recorded end of the chain lives on the instance, so someone who can write every table (instance admins, anyone with deploy rights, the admin API) can rewrite both undetected. Against them, the ledger shows a change only when checked against an end-of-chain checkpoint kept outside the instance (available on the console Ledger tab and as `chain_head` in the export). Failures before authentication are logged but never chained, so anonymous callers cannot flood the ledger. Appends are serialized under concurrency with a row lock, so simultaneous requests cannot fork the chain.
+* **Human in the loop.** High-impact tools require operator approval, and execution runs as the original principal, authorized again.
+* **Least leakage.** Denials return a stable, generic message. Details go to the ledger, not to the client.
+* **Bounded blast radius.** Per-token and per-principal rate limiting, automatic suspension of the one token that keeps violating policy, and size and depth caps.
+* **Form token checks.** Every POST page of `/mcp-tools` and `/mcp-admin` refuses a request without a valid `authenticity_token` (`403`, nothing changed), and the OAuth consent decision answers `400` without redirecting.
+* **Linted model-read text.** Tool descriptions and titles, every description and title in the schemas, the connection instructions, and the prompts go through a tool poisoning lint (registry warnings and the operator eval).
+
+### Your responsibilities as a tool author
+
+The engine does not replace a carefully written tool. The safeguards above are automatic, but schema validation checks the *shape* of input, not its meaning:
+
+* A string with `maxLength: 100` still accepts `<img onerror=...>` or `'; DROP TABLE ...` unless you add a `pattern`.
+* Injection is prevented only if the handler passes **typed GraphQL variables** and never builds queries by string concatenation.
+* Tools that write raw records bypass your application's moderation, defaults, and relationships. Prefer **command mode**.
+* "Authorized" does not mean "safe to publish". Tools that create content should be moderated (for example, created with `status: pending`) or gated with `requires_approval: true`.
+
+## Testing your MCP server
+
+The module repository contains test suites and tools you can use against your own application. They are development tools and are not shipped with the module.
+
+### Portable protocol tests
+
+The portable suite (`tests/portable.test.mjs`) needs only the module, so it can check a real application's instance:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+MCP_URL=https://your-instance.example.com/ MCP_TOKEN=&lt;instance admin API token&gt; \
+  npx vitest run tests/portable.test.mjs
+</code></pre>
+
+It covers the transport and envelope, missing, invalid and valid bearer tokens, the shape of every listed tool, prompt and resource, and the `2026-07-28` rules. It never changes the configuration (it reads `MCP_CONFIG` and adapts to `tools_list_scope`, `oauth.challenge_initialize`, and `defaults.max_input_bytes`), calls no tool with a valid token, and reads no application resource. It creates one user, a user module profile with one role, and one MCP token, deletes all three at the end, and checks that it wrote no ledger row. The role must grant `mcp.tokens.manage` on that instance; set `MCP_PORTABLE_ROLE` if it is not `mcp_user`.
+
+### Tool linter
+
+The tool linter is a standalone, dependency-free CLI that does not need an instance:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+node tests/lib/lint-tools.mjs [--strict] [--json]
+</code></pre>
+
+It statically analyzes every tool's manifest, handler, and query, including unregistered drafts, and catches the issues the runtime meta-schema cannot: GraphQL or partial injection from `arguments`, SSRF through external calls, ledger writes from handlers, `records_delete_all`, invalid or ReDoS-prone patterns, contradictory bounds, mislabeled `mutating` flags, personal data in `audit_fields`, and missing content hardening per field kind (a display field should reject HTML, a URL field is checked for `javascript:` URIs, a date field should declare `format: date` or `date-time`). Errors fail the run; `--strict` also fails on warnings.
+
+### Eval harness
+
+The eval harness stores golden cases (`mcp_eval_case`) and run results (`mcp_eval_run`) as records. Its deterministic checks catch regressions in the tool surface: missing or duplicate descriptions, poisoned text in a tool's description, title or schema, in the connection instructions or in a prompt, stale golden cases, and malformed golden calls. Operators run it from the console. The module never calls an LLM itself.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-mcp).
+
+## Related topics
+
+* [platformOS modules](/developer-guide/modules/platformos-modules)
+* [User module](/developer-guide/modules/platformos-modules/user)
+* [Core module](/developer-guide/modules/platformos-modules/core)
+* [OpenAI module](/developer-guide/modules/platformos-modules/openai)
+* [MCP Servers for platformOS development](/developer-guide/ai/mcp-servers)
+* [Authorization policies](/developer-guide/authorization-policy/authorization-policy)
+* [Installing a module](/developer-guide/modules/installing-a-module)

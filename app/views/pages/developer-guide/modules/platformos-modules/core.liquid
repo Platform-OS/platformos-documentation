@@ -1,0 +1,734 @@
+---
+converter: markdown
+metadata:
+  title: Core Module
+  description: The core module is the foundation of platformOS DevKit. It provides commands, queries, events, validators, status handling, email sending and generators used by all other modules.
+  toc: true
+---
+
+The **core module** (`pos-module-core`) is the foundation of the platformOS DevKit and a dependency of all other [platformOS modules](/developer-guide/modules/platformos-modules). It extends the platformOS module system and defines the architecture patterns and conventions the other modules follow: business logic in commands, data access in queries, side effects in events. It also ships ready-made implementations for the most common needs, such as validation, email sending and status tracking.
+
+Use the core module when you want a consistent, maintainable structure for your application, or when you install any other DevKit module (they all depend on it).
+
+## Overview
+
+* **Command generators**: Scaffold commands and complete CRUD resources with `pos-cli generate`, following the recommended structure.
+* **Event system**: Record that something happened in your application and trigger follow-up actions asynchronously in the background, keeping your code cleanly separated.
+* **Status handling**: Keep a history of state changes for any of your records.
+* **Global variable storage**: Set and read variables in the global scope, providing a consistent way to manage configuration across your application.
+* **Session storage**: Store small pieces of data in the current browser session.
+* **Module registry and helper functions**: Register modules with their name, version, type and dependencies, and check if a module is installed, so modules can use each other without hard dependencies.
+* **Email sending**: Send emails with a single command.
+* **API call sending**: Trigger HTTP(S) API calls to any third-party system through a generic GraphQL mutation.
+* **Validators**: Built-in validators check required fields, data types, uniqueness and more, and return detailed error information when validation fails.
+* **Hooks**: Let modules and your application extend each other through named hook implementations.
+
+## Installation
+
+The core module is available on the [Partner Portal Modules Marketplace](https://partners.platformos.com/marketplace/pos_modules/126).
+
+### Prerequisites
+
+Before installing the module, make sure you have [pos-cli](/developer-guide/pos-cli/pos-cli) installed.
+
+The core module is fully compatible with [platformOS Check](/developer-guide/platformos-check/platformos-check), a linter and language server that supports any IDE with Language Server Protocol (LSP) integration. If you use Visual Studio Code, install the [VSCode platformOS Check Extension](https://marketplace.visualstudio.com/items?itemName=platformOS.platformos-check-vscode) for the best experience.
+
+### Installation steps
+
+1. Navigate to the root directory of your project.
+2. Run the installation command:
+
+```bash
+pos-cli modules install core
+```
+
+This command installs the core module and creates or updates the `pos-module.json` file in your project root, which tracks the modules your project uses.
+
+The core module has no dependencies.
+
+### Pulling the source code
+
+To use advanced features such as autocomplete for `function`, `include` and `graphql` tags, include the module source code in your project:
+
+1. Pull the source code into your local environment:
+
+```bash
+pos-cli modules pull core
+```
+
+2. Add `modules/core` to your `.gitignore` file. You should not modify module files directly: this keeps the module intact and makes future updates simple.
+
+### Managing module files
+
+By default, module files are **never deleted** during deployment. This is because developers might not have access to all of a module's files, and it allows them to overwrite some of the module's files without breaking it. Since the core module is fully public, we recommend allowing file deletion on deploy. To do this, add the core module to the `modules_that_allow_delete_on_deploy` list in [app/config.yml](/developer-guide/platformos-workflow/directory-structure/config):
+
+```yaml
+modules_that_allow_delete_on_deploy:
+- core
+```
+
+## Commands and business logic
+
+We recommend using **commands** to encapsulate business rules. Following this recommendation improves the consistency of your code, which makes it easier to onboard new developers and to take over existing projects. Commands are **reusable**: you can execute them both during live web requests and as [background jobs](/developer-guide/background-jobs/background-jobs).
+
+* **Directory**: Place your commands in the `app/lib/commands` directory.
+* **Naming convention**: Use the `<resource>/<action>` format, for example `users/create.liquid` or `order/cancel.liquid`.
+* **Execution**: Commands are easy to run as background jobs, which is ideal for heavy tasks like external API calls, expensive computations or generating reports. Each command can publish an [event](#events).
+
+### Generating commands
+
+Use the generator provided by the core module to quickly set up the recommended structure with the initial code:
+
+```bash
+pos-cli generate run modules/core/generators/command <command>
+```
+
+For example:
+
+```bash
+pos-cli generate run modules/core/generators/command dummy/create
+```
+
+This creates the main command file `app/lib/commands/dummy/create.liquid`, its `build` and `check` stages in `app/lib/commands/dummy/create/`, and the GraphQL mutation `app/graphql/dummy/create.graphql`.
+
+To scaffold a complete CRUD for a resource at once, use the [CRUD generator](#generators):
+
+```bash
+pos-cli generate run modules/core/generators/crud dummy title:string uuid:string c__score:integer --include-views
+```
+
+### Command workflow
+
+Commands follow a structured three-stage process: **build**, **check** and **execute**. We recommend placing each stage in a separate file.
+
+Here is a typical setup for a command located at `app/lib/commands/dummy/create.liquid`:
+
+{% raw %}
+```liquid
+{% liquid
+  function object = 'commands/dummy/create/build', object: object
+  function object = 'commands/dummy/create/check', object: object
+
+  if object.valid
+    function object = 'commands/dummy/create/execute', object: object
+  endif
+
+  return object
+%}
+```
+{% endraw %}
+
+### Build stage
+
+In the build stage, you **prepare the command input**. This usually means processing user input submitted through a form (`context.params`): normalizing the data and performing type conversions before it is stored or used further in your application.
+
+The build stage lets you transform incoming data, set default values, enforce data consistency, and make sure that only permitted data is processed. It returns a well-structured object that is ready for the next stage.
+
+Here is what a typical build stage might look like in `app/lib/commands/dummy/create/build.liquid`:
+
+{% raw %}
+```liquid
+{% parse_json data %}
+  {
+    "title": {{ object.title | downcase | json }},
+    "uuid": {{ object.uuid | json }},
+    "c__score": 0
+  }
+{% endparse_json %}
+
+{% liquid
+  if data['uuid'] == blank
+    hash_assign data['uuid'] = '' | uuid
+  endif
+
+  return data
+%}
+```
+{% endraw %}
+
+This example converts the title to lowercase, generates a UUID if one was not provided, and initializes the `c__score` (cached score) to zero.
+
+### Check stage
+
+In the check stage, you **validate the input** to make sure it meets the required criteria, such as field presence, uniqueness and proper formatting.
+
+The result of this stage is always a hash with two keys: `valid`, which is either `true` or `false`, and `errors`, which describes why validation failed. The core module provides several [built-in validators](#validators) to streamline these checks.
+
+Here is an example of a check stage in `app/lib/commands/dummy/create/check.liquid`:
+
+{% raw %}
+```liquid
+{% liquid
+  assign c = '{ "errors": {}, "valid": true }' | parse_json
+
+  function c = 'modules/core/validations/presence', c: c, object: object, field_name: 'title'
+  function c = 'modules/core/validations/presence', c: c, object: object, field_name: 'uuid'
+  if object.title
+    function c = 'modules/core/validations/length', c: c, object: object, field_name: 'title', minimum: 3, maximum: 130
+  endif
+
+  function c = 'modules/core/validations/uniqueness', c: c, object: object, field_name: 'uuid', table: 'dummy'
+
+  assign object = object | hash_merge: c
+
+  return object
+%}
+```
+{% endraw %}
+
+This check makes sure the `title` and `uuid` fields are present, validates the minimum and maximum length of the title, and makes sure the UUID is unique in the `dummy` table.
+
+### Execute stage
+
+Once the input passes validation, the command moves on to execution, which typically involves a single [GraphQL mutation](/get-started/build-your-first-app/saving-data-to-the-database). Treat any error at this stage as a 500 server error: all validation that could prevent such errors should already have happened in the check stage. Errors in the execute stage suggest a problem with how your code is organized.
+
+Here is an example of an execute stage in `app/lib/commands/dummy/create/execute.liquid`:
+
+{% raw %}
+```liquid
+{% liquid
+  graphql r = 'dummy/create', args: object
+
+  assign object = r.record_create
+  hash_assign object['valid'] = true
+
+  return object
+%}
+```
+{% endraw %}
+
+The GraphQL mutation `dummy/create` is called with the validated object as its argument. The result is marked as valid and returned.
+
+#### Generic execute command
+
+Because execution usually means invoking a single GraphQL mutation, the core module provides a generic execute command, `modules/core/commands/execute` (`modules/core/public/lib/commands/execute.liquid`). It runs the mutation, logs any GraphQL errors, and returns the selected part of the result with `valid` set to `true`. The `selection` argument defaults to `record`.
+
+To invoke the mutation defined in `app/graphql/dummy/create.graphql`:
+
+{% raw %}
+```liquid
+{% liquid
+  function object = 'commands/dummy/create/build', object: object
+  function object = 'commands/dummy/create/check', object: object
+
+  if object.valid
+    function object = 'modules/core/commands/execute', mutation_name: 'dummy/create', selection: 'record_create', object: object
+  endif
+
+  return object
+%}
+```
+{% endraw %}
+
+Commands generated with the [command generator](#generating-commands) use this generic execute command by default.
+
+## Queries
+
+We recommend using **queries** to encapsulate data access logic. Like commands, queries are **reusable**, and they give you one place to add data transformations, validate input and set defaults.
+
+* **Directory**: Place your queries in the `app/lib/queries` directory.
+* **Naming convention**: Use `<resource>/search.liquid` to query for multiple records and `<resource>/find.liquid` to find a single record.
+
+A query is a thin wrapper around a GraphQL query. Below is an example of `app/lib/queries/orders/search.liquid`, which invokes the `orders/search` GraphQL query with four arguments:
+
+{% raw %}
+```liquid
+{% liquid
+  assign limit = limit | default: 20
+  unless order
+    assign order = '{ "id": { "order": "DESC" } }' | parse_json
+  endunless
+
+  graphql r = 'orders/search', limit: limit, order: order, buyer_id: buyer_id, seller_id: seller_id
+
+  return r.orders.results
+%}
+```
+{% endraw %}
+
+You can then call it from a page or a command:
+
+{% raw %}
+```liquid
+{% function orders = 'queries/orders/search', limit: 10, buyer_id: context.current_user.id, seller_id: null, order: null %}
+```
+{% endraw %}
+
+## Events
+
+**Events** let you record that something has happened in the system. Think of them as logs that capture actions. When an event occurs, other parts of the application might need to react to it. Events let you add logic to existing commands without modifying them, and their consumers are executed asynchronously in the background.
+
+Typical uses of events include:
+
+* **Form submissions**: When a user submits a contact form, an event can log the action and trigger follow-up actions, such as sending a confirmation email or updating a CRM system.
+* **Data processing completion**: When a background job finishes processing data, an event can signal completion and notify other systems.
+* **Notifications**: Events can trigger notifications to users, such as alerts for new messages or status updates.
+
+For example, imagine an e-commerce application where users place orders. When an order is placed, several things need to happen: the order is saved in the database, a confirmation email is sent to the buyer, the inventory is updated, and the sales team is notified. If you publish an `order_placed` event, each of these actions can be handled separately by a different consumer, keeping your codebase clean and manageable.
+
+Events are stored as activities (using `activity_create` rather than `record_create`). To learn more about activities, see [Activity Feeds](/developer-guide/activity-feeds/activity-feeds).
+
+### Defining an event
+
+An event has a type and a structure. The event type must be unique and is not scoped. To define an event, create a file in `app/lib/events/<event_type>.liquid`. The event type should describe an action that happened in the past, for example `something_happened` or `order_placed`.
+
+The `metadata.event` section in the front matter describes the data passed to the event. The body validates the event object and returns a validation result. You can also enhance the event object with extra data.
+
+`app/lib/events/something_happened.liquid`:
+
+{% raw %}
+```liquid
+---
+metadata:
+  event:
+    foo_id
+---
+{% liquid
+  assign c = '{ "errors": {}, "valid": true }' | parse_json
+
+  function c = 'modules/core/validations/presence', c: c, object: event, field_name: 'foo_id'
+
+  # You can also enhance the event object
+  hash_assign event['bar'] = 'extra info'
+
+  return c
+%}
+```
+{% endraw %}
+
+### Publishing an event
+
+When something happens in your application, publish the event. Publish events directly from a page or a command.
+
+`app/views/pages/debug.liquid`:
+
+{% raw %}
+```liquid
+{% liquid
+  assign object = null | hash_merge: foo_id: '12345'
+  function activity = 'modules/core/commands/events/publish', type: 'something_happened', object: object
+%}
+```
+{% endraw %}
+
+Both `type` and `object` are required. When you publish an event, it is validated with your event definition and stored as an activity. To act on the event, you need to write a [consumer](#handling-events).
+
+The `publish` command schedules a [background job](/developer-guide/background-jobs/background-jobs). You can view scheduled and running background jobs in `pos-cli gui serve` under **Background Jobs**. Background jobs created by the `publish` command follow the naming convention `modules/core/commands/events/create:<type>`.
+
+{% include 'alert/note', content: 'Successfully processed background jobs are deleted, so they are no longer visible in the UI.' %}
+
+{% include 'alert/note', content: 'Passing `delay` or `max_attempts` to the publish command is deprecated. Set them in the consumer file metadata instead.' %}
+
+### Handling events
+
+To execute code when a specific event occurs, create a **consumer**. A single event can have multiple consumers.
+
+1. Create a file in the `app/lib/consumers/<event_type>/` directory, for example `app/lib/consumers/something_happened/do_something.liquid`.
+2. Optionally, define configuration options in the consumer metadata:
+   * `priority` (String, default: `default`): The priority of the consumer. Possible values: `low`, `default`, `high`.
+   * `max_attempts` (Int, default: `9`): If the consumer fails, platformOS automatically retries it up to this number of attempts. This is useful for handling transient errors, such as network issues. To prevent retries, set `max_attempts` to `0`.
+   * `delay` (Float, default: `0`): The delay in minutes before the consumer runs. For delays shorter than a minute, use fractions, for example `0.5` for 30 seconds.
+
+`app/lib/consumers/something_happened/do_something.liquid`:
+
+{% raw %}
+```liquid
+---
+metadata:
+  priority: default
+  max_attempts: 9
+  delay: 0
+---
+{% liquid
+  assign message = 'executed consumer for the event ' | append: event
+  log message
+%}
+```
+{% endraw %}
+
+The consumer receives the event as the `event` variable. In this example, the event object looks like this:
+
+```json
+{
+  "id": "ActivityStreams::Activity.1382917",
+  "uuid": "22ed7654-9521-42dd-b5f0-02e79c03f749",
+  "foo_id": "12345",
+  "type": "something_happened",
+  "date": "2023-03-17T10:42:41.957Z",
+  "bar": "extra info"
+}
+```
+
+Events can be published and consumed by different parts of the application. You can write a consumer that reacts to events published by a module, for example the `status_created` event published by the core module itself (see [Status handling](#status-handling)).
+
+### Debugging events
+
+The core module provides a simple UI that lets you preview published events, see their consumers, and trigger them again. The UI is available at `/_events`, only in the staging and development environments.
+
+## Status handling
+
+Use statuses to keep a history of state changes for your records. Each status is stored in the `modules/core/status` table with the following properties: `name`, `timestamp`, `reference_id`, `reference_schema`, `payload` and `requester_id`.
+
+When you create a status, the core module publishes the `status_created` event with the status object. Write a [consumer](#handling-events) for it to update your record, for example to set a cached status field such as `c__status`.
+
+### Creating a status
+
+{% raw %}
+```liquid
+{% liquid
+  function res = 'modules/core/commands/statuses/create', name: 'app.statuses.transactions.succeeded', reference_id: '2', requester_id: 'payment_webhook', reference_schema: 'modules/payments/transaction'
+%}
+```
+{% endraw %}
+
+The `name`, `reference_id` and `requester_id` arguments are required. You can also pass `timestamp` (defaults to the current time) and `payload`.
+
+A consumer that updates the referenced record could look like this, in `app/lib/consumers/status_created/update_transaction_status.liquid`:
+
+{% raw %}
+```liquid
+{% liquid
+  if event.name contains 'app.statuses.transactions'
+    # update the record identified by event.reference_id
+  endif
+%}
+```
+{% endraw %}
+
+### Loading a status
+
+{% raw %}
+```liquid
+{% liquid
+  function res = 'modules/core/queries/statuses/find', id: '76'
+%}
+```
+{% endraw %}
+
+### Searching for statuses
+
+{% raw %}
+```liquid
+{% liquid
+  function res = 'modules/core/queries/statuses/search', name: 'app.statuses.transactions.succeeded', requester_id: 'stripe_webhook'
+%}
+```
+{% endraw %}
+
+You can filter by `id`, `name`, `reference_id`, `reference_schema`, `requester_id` and `timestamp`, and paginate with `limit` (default: `20`) and `page`.
+
+### Deleting a status
+
+{% raw %}
+```liquid
+{% liquid
+  function res = 'modules/core/commands/statuses/delete', id: '75'
+%}
+```
+{% endraw %}
+
+## Variable storage
+
+Set a global variable:
+
+{% raw %}
+```liquid
+{% function res = 'modules/core/commands/variable/set', name: 'VARIABLE_NAME', value: 'VARIABLE_VALUE' %}
+```
+{% endraw %}
+
+The command stores the variable as a constant and returns it.
+
+Read a variable value:
+
+{% raw %}
+```liquid
+{% function value = 'modules/core/queries/variable/find', name: 'VARIABLE_NAME', default: 'DEFAULT_VALUE', type: 'string' %}
+```
+{% endraw %}
+
+The optional `type` argument converts the value. Supported types are `boolean`, `integer`, `float` and `array` (a comma-separated value split into an array). Any other value returns the variable as a string.
+
+## Session storage
+
+You can store small pieces of data in the session, which is tied to the current browser session. Values are serialized to JSON when stored and parsed when read.
+
+{% raw %}
+```liquid
+{% liquid
+  assign data = null | hash_merge: bar: 'some value'
+
+  function _ = 'modules/core/commands/session/set', key: 'foo', value: data
+  function data = 'modules/core/commands/session/get', key: 'foo'
+  function _ = 'modules/core/commands/session/clear', key: 'foo'
+%}
+```
+{% endraw %}
+
+Pass `clear: true` to `modules/core/commands/session/get` to remove the value from the session after reading it.
+
+## Module registry
+
+Module information is automatically registered based on each module `pos-module.json` manifest.
+
+To list registered modules:
+
+{% raw %}
+```liquid
+{% liquid
+  function modules = 'modules/core/queries/registry/search', type: 'module'
+  function themes = 'modules/core/queries/registry/search', type: 'theme'
+  function all = 'modules/core/queries/registry/search', type: null
+%}
+```
+{% endraw %}
+
+### Checking if a module is installed
+
+To check if a module is installed in your project, pass its machine name:
+
+{% raw %}
+```liquid
+{% function exists = 'modules/core/queries/module/exists', name: 'user', type: 'module' %}
+```
+{% endraw %}
+
+This lets modules integrate with each other optionally, without declaring a hard dependency.
+
+## Hooks
+
+Hooks let your application and modules extend each other. A hook implementation is a partial whose path ends with `hook_<name>`, for example `app/lib/hooks/hook_my_hook.liquid` or `modules/my_module/public/lib/hooks/hook_my_hook.liquid`.
+
+To call all implementations of a hook and collect their results:
+
+{% raw %}
+```liquid
+{% function results = 'modules/core/commands/hook/fire', hook: 'my_hook', params: params, merge_to_object: false %}
+```
+{% endraw %}
+
+Each implementation receives `params`. By default, results are collected in an array (array results are flattened). Pass `merge_to_object: true` to merge object results into a single object instead.
+
+To let implementations modify an object in place, use an alter hook. Implementations are partials whose path ends with `hook_<name>_alter`, and they receive `params_to_modify` and `params`:
+
+{% raw %}
+```liquid
+{% function result = 'modules/core/commands/hook/alter', hook: 'my_hook', params_to_modify: object, params: params %}
+```
+{% endraw %}
+
+The command returns the original, unmodified object as `result.original_params`.
+
+## Email sending
+
+The core module provides a command for sending emails that you can call from your application or from other modules:
+
+{% raw %}
+```liquid
+{% parse_json object %}
+  {
+    "to": "grievous@example.com",
+    "from": "kenobi@example.com",
+    "cc": [],
+    "bcc": [],
+    "subject": "Hello there!",
+    "layout": "path/to/my_layout",
+    "partial": "path/to/email_partial",
+    "data": { "user": { "first_name": "John" } }
+  }
+{% endparse_json %}
+{% function _ = 'modules/core/commands/email/send', object: object %}
+```
+{% endraw %}
+
+This sends an email from `kenobi@example.com` to `grievous@example.com` with the subject `Hello there!`, using the partial defined in `app/views/partials/path/to/email_partial.liquid` and the layout defined in `app/views/layouts/path/to/my_layout.liquid`.
+
+The `from`, `to` and `partial` fields are required. If you don't pass a `layout`, the module uses its own `modules/core/mailer` layout.
+
+Any data you pass in the `data` key is available in your partial as `data`:
+
+{% raw %}
+```liquid
+<h1>Hello {{ data.user.first_name }}!</h1>
+```
+{% endraw %}
+
+{% include 'alert/note', content: 'By default, platformOS does not send real emails from staging environments. To send emails from staging, [configure a test email](/developer-guide/partner-portal/instances/configuring-test-email) for your instance.' %}
+
+## API call sending
+
+To send an HTTP(S) request to a third-party system, use the `modules/core/api_calls/send` GraphQL mutation with the generic API call template `modules/core/generic`:
+
+{% raw %}
+```liquid
+{% liquid
+  assign headers = { "Content-Type": "application/json" }
+  assign body = { "name": "John" }
+  assign payload = body | json
+  assign data = { "request_type": "POST", "to": "https://api.example.com/contacts", "headers": headers, "payload": payload }
+
+  graphql r = 'modules/core/api_calls/send', template: 'modules/core/generic', data: data, options: null
+%}
+```
+{% endraw %}
+
+The `data` object accepts `request_type` (HTTP method), `to` (URL), `headers` and `payload` (request body). The mutation returns the response status and body in `r.api_call.response`.
+
+To send the payload as `application/x-www-form-urlencoded`, pass a hash as `payload` and use the `modules/core/generic_x_form_encoded` template instead.
+
+To learn more about API calls in platformOS, see [Creating an API Call Notification](/developer-guide/notifications/creating-api-call-notification).
+
+## Helpers
+
+The core module includes helper functions that you can use in your application:
+
+* `modules/core/helpers/redirect_to`: Redirects to a URL, optionally setting flash messages (`notice`, `error`, `info`). It respects `return_to` from the session or the request parameters, allowing only local paths. With `format: 'json'`, it returns a JSON response instead, with status 422 and the object errors when `object.valid` is not `true`.
+* `modules/core/helpers/flash/publish`: Stores flash messages (`notice`, `error`, `info`) in the session. Messages starting with `app.` are translated.
+* `modules/core/helpers/register_error`: Adds an error message (or translation `key`) for a field to a validation result object and marks it as invalid. Use it to write [custom validators](#validators).
+* `modules/core/helpers/authenticity_token`: Renders the hidden `authenticity_token` input for forms.
+* `modules/core/helpers/timezone/get_all`, `modules/core/helpers/timezone/get_by_name` and `modules/core/helpers/timezone/get_by_offset`: Return the list of available time zones, or find a time zone by name or offset.
+* `modules/core/helpers/log_time`: Logs the time elapsed since a given start time.
+* `modules/core/helpers/hash_to_x_form_encoded`: Converts a hash to an `application/x-www-form-urlencoded` string.
+
+## Validators
+
+The core module provides validators for data validation. They can check that required fields are present, that values are unique, that values have the correct type (for example, that a number consists only of digits), and more.
+
+All validators take a validation result object `c` and return it updated. The result is a hash with two keys: `valid`, which is `true` or `false`, and `errors`, which lists the error messages for each invalid field. Most validators also take the `object` to validate and the `field_name` to check, and accept an optional `key` (a translation key) or message to override the default error message.
+
+{% raw %}
+```liquid
+{% liquid
+  assign c = '{ "errors": {}, "valid": true }' | parse_json
+
+  function c = 'modules/core/validations/presence', c: c, object: object, field_name: 'email'
+  function c = 'modules/core/validations/email', c: c, object: object, field_name: 'email'
+  function c = 'modules/core/validations/uniqueness', c: c, object: object, field_name: 'email', table: 'contact'
+  function c = 'modules/core/validations/number', c: c, object: object, field_name: 'age', gte: 18
+
+  return c
+%}
+```
+{% endraw %}
+
+The following validators are available. Each is called with `modules/core/validations/<name>` and lives in `modules/core/public/lib/validations/<name>.liquid`.
+
+| Validator | Description | Path |
+|---|---|---|
+| `date` | Checks a date value against `gt`, `gte`, `lt` and `lte` limits, and whether it may be in the past (`can_be_past`) or future (`can_be_future`). | `modules/core/public/lib/validations/date.liquid` |
+| `each_element_length` | Checks that the length of each element of an array is within `minimum` and `maximum`, or equals `is`. | `modules/core/public/lib/validations/each_element_length.liquid` |
+| `elements_included` | Checks that every element of an array is included in the list of allowed values (`array`). | `modules/core/public/lib/validations/elements_included.liquid` |
+| `email` | Checks that the field contains a valid email address. | `modules/core/public/lib/validations/email.liquid` |
+| `equal` | Checks that the `given` value equals the `expected` value. | `modules/core/public/lib/validations/equal.liquid` |
+| `exist_in_db` | Checks that a matching record exists in a `table`, optionally filtered by `ids`, property and scope. | `modules/core/public/lib/validations/exist_in_db.liquid` |
+| `hcaptcha` | Checks that the hCaptcha challenge was solved, using `hcaptcha_params`. | `modules/core/public/lib/validations/hcaptcha.liquid` |
+| `included` | Checks that the value is included in the list of allowed values (`array`). | `modules/core/public/lib/validations/included.liquid` |
+| `is_url` | Checks that the `url` value is an HTTP or HTTPS URL. | `modules/core/public/lib/validations/is_url.liquid` |
+| `length` | Checks that the length of a value is within `minimum` and `maximum`, or equals `is`. Use `allow_blank: false` to also require presence. | `modules/core/public/lib/validations/length.liquid` |
+| `matches` | Checks that the value matches the regular expression `regexp`. | `modules/core/public/lib/validations/matches.liquid` |
+| `not_null` | Checks that the value is not `null`. | `modules/core/public/lib/validations/not_null.liquid` |
+| `number` | Checks that the value is a number, optionally compared with `eq`, `ne`, `gt`, `gte`, `lt` and `lte`. | `modules/core/public/lib/validations/number.liquid` |
+| `password_complexity` | Checks password length (default 6 to 256 characters) and, when the `MODULES/CORE/USE_COMPLEX_PASSWORD` constant is `true`, requires lowercase, uppercase and digit characters. | `modules/core/public/lib/validations/password_complexity.liquid` |
+| `presence` | Checks that the value is not blank. | `modules/core/public/lib/validations/presence.liquid` |
+| `truthy` | Checks that the value is truthy. | `modules/core/public/lib/validations/truthy.liquid` |
+| `unique_elements` | Checks that an array contains no duplicate elements. | `modules/core/public/lib/validations/unique_elements.liquid` |
+| `uniqueness` | Checks that no other record in `table` has the same value, optionally within a scope (`scope_name`). The current record (`object.id`) is excluded. | `modules/core/public/lib/validations/uniqueness.liquid` |
+| `valid_object` | Validates a nested object with the `check_function` you provide and adds its errors under `<field_name>_errors`. | `modules/core/public/lib/validations/valid_object.liquid` |
+
+Default error messages are defined in the module translations (`modules/core/public/translations/en/validation.yml`). To learn how to overwrite them, see [Translations](/developer-guide/translations/translations).
+
+To write a custom validator, follow the same pattern and use the `modules/core/helpers/register_error` helper to add an error:
+
+{% raw %}
+```liquid
+{% liquid
+  if object[field_name] contains 'spam'
+    function c = 'modules/core/helpers/register_error', contract: c, field_name: field_name, message: 'must not contain spam', key: null
+  endif
+
+  return c
+%}
+```
+{% endraw %}
+
+## Generators
+
+The core module provides generators that you can run with `pos-cli generate` to quickly create files that follow the recommended structure.
+
+### Command generator
+
+Generates a command with its `build` and `check` stages and a GraphQL mutation. See [Generating commands](#generating-commands).
+
+```bash
+pos-cli generate run modules/core/generators/command <resource>/<action>
+```
+
+### CRUD generator
+
+Generates a table definition, translations, GraphQL queries and mutations, query objects, and `create`, `update` and `delete` commands for a resource:
+
+```bash
+pos-cli generate run modules/core/generators/crud <model_name> <attribute>:<type> [<attribute>:<type> ...] [--include-views]
+```
+
+Supported attribute types are `string`, `text`, `integer`, `boolean`, `float`, `date`, `datetime` and `array`. Add the `--include-views` option to also generate pages and partials for listing, showing, creating, editing and deleting records.
+
+For example:
+
+```bash
+pos-cli generate run modules/core/generators/crud article title:string body:text published_at:datetime --include-views
+```
+
+generates the following files:
+
+```
+app/translations/en/articles.yml
+app/schema/article.yml
+app/graphql/articles/create.graphql
+app/graphql/articles/delete.graphql
+app/graphql/articles/search.graphql
+app/graphql/articles/update.graphql
+app/lib/queries/articles/find.liquid
+app/lib/queries/articles/search.liquid
+app/lib/commands/articles/create.liquid
+app/lib/commands/articles/create/build.liquid
+app/lib/commands/articles/create/check.liquid
+app/lib/commands/articles/delete.liquid
+app/lib/commands/articles/delete/check.liquid
+app/lib/commands/articles/update.liquid
+app/lib/commands/articles/update/build.liquid
+app/lib/commands/articles/update/check.liquid
+app/views/pages/articles/create.liquid
+app/views/pages/articles/delete.liquid
+app/views/pages/articles/edit.liquid
+app/views/pages/articles/index.liquid
+app/views/pages/articles/new.liquid
+app/views/pages/articles/show.liquid
+app/views/pages/articles/update.liquid
+app/views/partials/theme/simple/articles/edit.liquid
+app/views/partials/theme/simple/articles/empty_state.liquid
+app/views/partials/theme/simple/articles/form.liquid
+app/views/partials/theme/simple/articles/index.liquid
+app/views/partials/theme/simple/articles/new.liquid
+app/views/partials/theme/simple/articles/show.liquid
+app/views/partials/theme/simple/field_error.liquid
+```
+
+The generated pages follow the [resourceful route naming convention](/developer-guide/modules/platformos-modules#resourceful-route-naming-convention).
+
+{% include 'alert/note', content: 'The CRUD generator also writes `app/config.yml` with a set of recommended configuration flags. If your project already has this file, review the change before accepting it.' %}
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-core).
+
+## Related topics
+
+* [platformOS Modules](/developer-guide/modules/platformos-modules)
+* [Modules Introduction](/developer-guide/modules/modules)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Tests Module](/developer-guide/modules/platformos-modules/tests)
+* [Background Jobs](/developer-guide/background-jobs/background-jobs)
+* [Activity Feeds](/developer-guide/activity-feeds/activity-feeds)
+* [Using validators in the Contact Us tutorial](/get-started/contact-us-tutorial/using-validators)
+* [Using events in the Contact Us tutorial](/get-started/contact-us-tutorial/using-events)

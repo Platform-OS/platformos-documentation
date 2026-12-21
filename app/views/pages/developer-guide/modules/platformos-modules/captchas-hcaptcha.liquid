@@ -1,0 +1,117 @@
+---
+converter: markdown
+metadata:
+  title: Captchas hCaptcha Module
+  description: hCaptcha provider for the Captchas module. Render the hCaptcha widget and verify its token through the generic captcha interface.
+  toc: true
+---
+
+The **Captchas hCaptcha** module is the hCaptcha provider for the [Captchas module](/developer-guide/modules/platformos-modules/captchas). Install it, configure your keys, and the generic `modules/captchas/widget` partial and `modules/captchas/commands/captcha/verify` command work with hCaptcha, with no other code changes.
+
+- Provider key: `hcaptcha`
+- Machine name: `captchas_hcaptcha`
+
+## Installation
+
+```bash
+pos-cli modules install captchas_hcaptcha
+pos-cli deploy <env>
+```
+
+**Dependencies:**
+
+* [Captchas](/developer-guide/modules/platformos-modules/captchas), installed automatically
+
+## Keys
+
+Create a site in the [hCaptcha dashboard](https://dashboard.hcaptcha.com/). The recommended setup is to store the key pair in the default constants of the Captchas module, so the generic widget and verify calls need no `provider`, `site_key`, or `secret` at any call site:
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_PROVIDER --value "hcaptcha"
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SITE_KEY --value "10000000-..."
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SECRET --value "0x0000..."
+```
+
+The site key is public (rendered client-side); the secret is server-side only, so never output it in HTML. Because keys are always passed by the caller or resolved from the defaults above, using multiple site keys on one instance only requires another pair of constants, passed explicitly at that call site.
+
+## Usage
+
+{% raw %}
+```liquid
+{# in your form #}
+{% render 'modules/captchas/widget' %}
+
+{# in your POST handler #}
+{% function result = 'modules/captchas/commands/captcha/verify',
+     expected_sitekey: context.constants.CAPTCHA_DEFAULT_SITE_KEY %}
+{% if result.valid %}...{% endif %}
+```
+{% endraw %}
+
+{% include 'alert/important', content: 'Always pass `expected_sitekey`. hCaptcha secrets are account-wide: a token solved against any widget in your account verifies against your secret, so a token issued for one form could be redeemed on another. `expected_sitekey` is forwarded as the `sitekey` siteverify parameter (which hCaptcha recommends), so such tokens are rejected. Set it even with a single default site key: it costs nothing and protects you if a second site key is added later.' %}
+
+Pass `provider`, `site_key`, or `secret` explicitly only when a call site needs to deviate from the instance default:
+
+{% raw %}
+```liquid
+{% render 'modules/captchas/widget',
+     provider: 'hcaptcha',
+     site_key: context.constants.CAPTCHA_HCAPTCHA_MKTG_SITE_KEY %}
+
+{% function result = 'modules/captchas/commands/captcha/verify',
+     provider: 'hcaptcha',
+     secret: context.constants.CAPTCHA_HCAPTCHA_MKTG_SECRET,
+     expected_sitekey: context.constants.CAPTCHA_HCAPTCHA_MKTG_SITE_KEY %}
+```
+{% endraw %}
+
+The token is read automatically from the `h-captcha-response` field in `context.params`.
+
+## Widget options
+
+Pass options as the `options` hash. Build it with `parse_json` or `hash_merge`; inline hash literals are nil at runtime.
+
+| Key | Values |
+|---|---|
+| `theme` | `light` or `dark` |
+| `size` | `normal` or `compact` |
+| `tabindex` | Tab index |
+| `callback` | Name of a JavaScript function called with the token |
+| `expired_callback`, `chalexpired_callback`, `error_callback`, `open_callback`, `close_callback` | Names of JavaScript functions for widget events |
+| `language` | `hl` script parameter (applied on first load) |
+| `class_name` | Extra CSS classes on the widget element |
+| `html_id` | `id` attribute on the widget element |
+
+The loader script (`https://js.hcaptcha.com/1/api.js`) is emitted once per page, guarded by `context.exports.captcha.hcaptcha_script_loaded`.
+
+## Verification
+
+The `verify` command sends a POST request to `https://api.hcaptcha.com/siteverify` as `application/x-www-form-urlencoded` (hCaptcha does not accept JSON). It fails closed on transport errors, non-200 responses, and non-JSON bodies (`modules/captchas/errors.request_failed`). A `success: false` answer maps to `modules/captchas/errors.verification_failed`. The `expected_hostname` check (handled by the Captchas module) works with the `hostname` field that hCaptcha returns.
+
+Errors are stored with `modules/captchas/helpers/add_error`, which translates the message when it is set, so `result.errors.captcha` holds display-ready text, not translation keys.
+
+{% include 'alert/warning', content: 'The server-side verify call is a normal, billable platformOS API call. Each call to `verify` performs one outbound `siteverify` request.' %}
+
+## Testing
+
+hCaptcha publishes test keys that work without a real account. The test widget always passes and yields a fixed dummy token:
+
+| What | Value |
+|---|---|
+| Site key | `10000000-ffff-ffff-ffff-000000000001` |
+| Secret | `0x0000000000000000000000000000000000000000` |
+| Token the test widget yields | `10000000-aaaa-bbbb-cccc-000000000001` |
+
+The module repository contains an example application (not distributed with the module) that uses these keys. Deploy it to a staging instance that has the Captchas and [Tests](/developer-guide/modules/platformos-modules/tests) modules, open `/demo`, submit the form, and see the normalized result. `pos-cli test run <env>` runs the unit tests; note that the verify test performs real (billable) siteverify calls.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-captchas-hcaptcha).
+
+## Related topics
+
+* [Captchas Module](/developer-guide/modules/platformos-modules/captchas)
+* [Captchas Turnstile Module](/developer-guide/modules/platformos-modules/captchas-turnstile)
+* [Captchas reCAPTCHA v2 Module](/developer-guide/modules/platformos-modules/captchas-recaptcha)
+* [Captchas reCAPTCHA v3 Module](/developer-guide/modules/platformos-modules/captchas-recaptcha3)
+* [hCaptcha documentation](https://docs.hcaptcha.com/)

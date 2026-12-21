@@ -1,0 +1,137 @@
+---
+converter: markdown
+metadata:
+  title: Captchas reCAPTCHA v3 Module
+  description: Google reCAPTCHA v3 (invisible, score-based) provider for the Captchas module. Verify tokens with score and action checks through the generic captcha interface.
+  toc: true
+---
+
+The **Captchas reCAPTCHA v3** module is the Google reCAPTCHA v3 (invisible, score-based) provider for the [Captchas module](/developer-guide/modules/platformos-modules/captchas). Install it, configure your keys, and the generic `modules/captchas/widget` partial and `modules/captchas/commands/captcha/verify` command work with reCAPTCHA v3, with no other code changes.
+
+- Provider key: `recaptcha3`
+- Machine name: `captchas_recaptcha3`
+
+{% include 'alert/note', content: 'This provider was renamed from `recaptcha_v3`. If you used the earlier, single captchas module, update `provider` arguments and `CAPTCHA_DEFAULT_PROVIDER` values from `recaptcha_v3` to `recaptcha3`.' %}
+
+{% include 'alert/warning', content: 'Do not mix reCAPTCHA v2 and v3 widgets on one page. Both use the Google `api.js` loader, which cannot be loaded twice with different parameters. reCAPTCHA v2 is provided by the separate Captchas reCAPTCHA v2 module.' %}
+
+## Installation
+
+```bash
+pos-cli modules install captchas_recaptcha3
+pos-cli deploy <env>
+```
+
+**Dependencies:**
+
+* [Captchas](/developer-guide/modules/platformos-modules/captchas), installed automatically
+
+## Keys
+
+Register a **v3** site in the [reCAPTCHA admin console](https://www.google.com/recaptcha/admin) using your own Google account. reCAPTCHA v3 has **no public test keys**, and keys are tied to your domain.
+
+The recommended setup is to store the key pair in the default constants of the Captchas module, so the generic widget and verify calls need no `provider`, `site_key`, or `secret` at any call site:
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_PROVIDER --value "recaptcha3"
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SITE_KEY --value "6Le..."
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SECRET --value "6Le..."
+```
+
+The site key is public (rendered client-side); the secret is server-side only, so never output it in HTML. Because keys are always passed by the caller or resolved from the defaults above, a second key pair on the same instance only requires another pair of constants, passed explicitly at that call site.
+
+## Usage
+
+{% raw %}
+```liquid
+{# in your form: invisible, wires the form submit, no visible widget #}
+{% parse_json widget_options %}{ "action": "signup_submit" }{% endparse_json %}
+{% render 'modules/captchas/widget', options: widget_options %}
+
+{# in your POST handler #}
+{% function result = 'modules/captchas/commands/captcha/verify',
+     min_score: 0.5,
+     expected_action: 'signup_submit' %}
+{% if result.valid %}...{% endif %}
+```
+{% endraw %}
+
+Pass `provider`, `site_key`, or `secret` explicitly only when a call site needs to deviate from the instance default:
+
+{% raw %}
+```liquid
+{% render 'modules/captchas/widget',
+     provider: 'recaptcha3',
+     site_key: context.constants.CAPTCHA_RECAPTCHA3_MKTG_SITE_KEY,
+     options: widget_options %}
+
+{% function result = 'modules/captchas/commands/captcha/verify',
+     provider: 'recaptcha3',
+     secret: context.constants.CAPTCHA_RECAPTCHA3_MKTG_SECRET,
+     min_score: 0.5,
+     expected_action: 'signup_submit' %}
+```
+{% endraw %}
+
+### Scores and actions
+
+reCAPTCHA v3 is **score-based**: every verification returns a score (`0.0` means likely a bot, `1.0` means likely a human) instead of a binary verdict. `verify` passes only when:
+
+- the provider reports success,
+- `result.score` is greater than or equal to `min_score` (default `0.5`),
+- and, when `expected_action` is set, the action in the response matches it.
+
+`result.score` and `result.action` are returned so you can log them or apply custom thresholds.
+
+## Widget options
+
+| Key | Meaning |
+|---|---|
+| `action` | reCAPTCHA v3 action name (default `submit`). Pair it with the `expected_action` parameter of `verify`. |
+| `response_field_name` | Hidden input name (default `g-recaptcha-response`) |
+
+The widget renders no visible element. It wires the enclosing `<form>`: on submit it runs `grecaptcha.execute()`, injects the token into a hidden input, and resubmits the form. Render at most one v3 widget per form; duplicates are detected and ignored with a console warning. If the challenge fails client-side, the form submits without a token and verification fails closed.
+
+## Verification
+
+The `verify` command sends a POST request to `https://www.google.com/recaptcha/api/siteverify` as `application/x-www-form-urlencoded`. It fails closed on transport errors, non-200 responses, and non-JSON bodies (`modules/captchas/errors.request_failed`), then applies the score and action check (`modules/captchas_recaptcha3/helpers/score_check`):
+
+| Outcome | Message key |
+|---|---|
+| Provider `success` is false or missing | `modules/captchas/errors.verification_failed` |
+| Action differs from `expected_action` | `modules/captchas/errors.action_mismatch` |
+| Score is lower than `min_score` | `modules/captchas/errors.low_score` |
+
+Errors are stored with `modules/captchas/helpers/add_error`, which translates the message when it is set, so `result.errors.captcha` holds display-ready text, not the keys above.
+
+The `expected_hostname` check (handled by the Captchas module) works with the `hostname` field that the response includes.
+
+{% include 'alert/warning', content: 'The server-side verify call is a normal, billable platformOS API call. Each call to `verify` performs one outbound `siteverify` request.' %}
+
+## Troubleshooting
+
+### Every verification fails with browser-error
+
+If `result.response` contains `error-codes: ["browser-error"]` on every request, the token was issued (so your key pair is valid), but Google rejected the browser-side assessment. The most common cause is that **the domain of the page is not in the allowed domains of the site key**. reCAPTCHA v3 has no visible widget to show an "Invalid domain for site key" message: the badge in the bottom-right corner of the page shows it, but `grecaptcha.execute()` still returns a token that `siteverify` then rejects.
+
+Add the domain in the [reCAPTCHA admin console](https://www.google.com/recaptcha/admin). A registered domain covers all its subdomains. If the key was created in the Google Cloud console (Enterprise-style), the domain list lives there instead, and the classic `siteverify` endpoint needs that key's legacy secret key. Creating a classic v3 key is simpler.
+
+Sporadic (not every-request) `browser-error` responses usually mean the visitor's browser blocked reCAPTCHA, for example with an ad blocker or firewall.
+
+## Testing
+
+reCAPTCHA v3 has no public test keys, so testing the network path needs real keys. The example application in the module repository (not distributed with the module) reads `CAPTCHA_RECAPTCHA3_SITE_KEY` and `CAPTCHA_RECAPTCHA3_SECRET` and shows setup instructions when they are unset. Open `/demo` after deploying it to a staging instance that has the Captchas and [Tests](/developer-guide/modules/platformos-modules/tests) modules.
+
+The score and action check is covered by deterministic unit tests that need no network. Run them with `pos-cli test run <env>`.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-captchas-recaptcha3).
+
+## Related topics
+
+* [Captchas Module](/developer-guide/modules/platformos-modules/captchas)
+* [Captchas reCAPTCHA v2 Module](/developer-guide/modules/platformos-modules/captchas-recaptcha)
+* [Captchas Turnstile Module](/developer-guide/modules/platformos-modules/captchas-turnstile)
+* [Captchas hCaptcha Module](/developer-guide/modules/platformos-modules/captchas-hcaptcha)
+* [Google reCAPTCHA v3 documentation](https://developers.google.com/recaptcha/docs/v3)

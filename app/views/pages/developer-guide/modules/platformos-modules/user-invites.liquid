@@ -1,0 +1,237 @@
+---
+converter: markdown
+metadata:
+  title: User Invites Module
+  description: The User Invites module adds invite-only onboarding on top of the User module - invite people in bulk from a CSV file, send invitation emails, and let invitees claim their account.
+  toc: true
+---
+
+The **User Invites module** (`pos-module-user-invites`) adds invite-only onboarding on top of the [User module](/developer-guide/modules/platformos-modules/user). An administrator uploads a CSV file with the people to invite, reviews a preview, and sends the invitations. The module creates an account for each invitee and emails them a link where they set their name and password to claim the account.
+
+## Overview
+
+The module provides:
+
+* An admin page to upload a CSV file, preview who will be invited and send the invitations.
+* A history of past CSV imports, with the option to resume an import that has not been sent yet.
+* Account creation for every invitee and an invitation email with a claim link valid for six months.
+* A page where the invitee sets their first name, last name and password, after which they are signed in.
+* Commands and events you can use to build your own invitation flows.
+
+## Installation
+
+Install the module with pos-cli:
+
+```bash
+pos-cli modules install user_invites
+```
+
+The module depends on the following modules, which are installed with it:
+
+* [core](/developer-guide/modules/platformos-modules/core)
+* [user](/developer-guide/modules/platformos-modules/user)
+* [common-styling](/developer-guide/modules/platformos-modules/common-styling)
+
+Make sure the [User module is set up](/developer-guide/modules/platformos-modules/user#setup) before you continue.
+
+## Setup
+
+The module relies on a few things your application has to provide.
+
+### Constants
+
+Set the following [constants](/api-reference/liquid/platformos-objects#context-constants), for example in a migration using the [variable storage of the core module](/developer-guide/modules/platformos-modules/core#variable-storage):
+
+| Constant | Description |
+|---|---|
+| `USER_INVITES_ADMIN_LAYOUT` | The [layout](/developer-guide/pages/layouts) used by the admin pages of the module. |
+| `USER_INVITES_MAILER_LAYOUT` | The layout used by the invitation email. |
+
+### Translations
+
+The module reads the following application-level [translation](/developer-guide/translations/translations) keys, which you need to define, for example in `app/translations/en/app.yml`:
+
+```yaml
+en:
+  app:
+    site_name: 'Example App'
+    from_email: 'no-reply@example.com'
+    errors:
+      taken: 'is already taken'
+```
+
+* `app.site_name` – the site name used in the email subject and in the title of the claim form.
+* `app.from_email` – the sender address of the invitation email.
+* `app.errors.taken` – the validation message used when an invited email address already belongs to a user.
+
+### Current profile hook
+
+The module asks your application for the current user profile through the `user_invites_current_profile` [hook](/developer-guide/modules/platformos-modules/core#hooks). Create `app/lib/hooks/hook_user_invites_current_profile.liquid` that returns the profile from the User module:
+
+{% raw %}
+```liquid
+{% liquid
+  function profile = 'modules/user/helpers/current_profile'
+  return profile
+%}
+```
+{% endraw %}
+
+### Permissions
+
+The admin pages check the `profiles.manage.all` permission with the [authorization helpers of the User module](/developer-guide/modules/platformos-modules/user#authorization-commands). Grant it to the role that should be able to invite users (for example `admin`) in your [overwritten permissions file](/developer-guide/modules/platformos-modules/user#rbac-authorization). Users with the `superadmin` role have access automatically.
+
+### Theme components
+
+The admin pages and the claim form render UI components with the `theme_render_rc` tag, so your application theme has to provide them:
+
+* `components/molecules/chip`
+* `components/molecules/pagination`
+* `components/molecules/formfield`
+* `components/atoms/button`
+
+### Onboarding page
+
+After an invitee claims their account, they are signed in and redirected to `/onboarding`. Create a page with this slug in your application.
+
+## Inviting users from a CSV file
+
+### CSV format
+
+The first row of the CSV file must contain the column headers. The module uses these columns (matched case-insensitively) and ignores any other columns:
+
+| Column | Required | Description |
+|---|---|---|
+| `email` | Yes | The email address of the person to invite. |
+| `first_name` | No | The first name of the invitee. Defaults to the part of the email address before `@`. |
+| `last_name` | No | The last name of the invitee. Defaults to the part of the email address before `@`. |
+
+Example:
+
+```text
+email,first_name,last_name
+jane@example.com,Jane,Doe
+john@example.com,John,Smith
+```
+
+Email addresses are trimmed and lowercased. When previewing the file, the module splits the rows into three groups:
+
+* **To invite** – rows with an email address that does not belong to an existing user.
+* **Skipped** – rows with an email address that is already in use.
+* **Ignored** – rows without an email address.
+
+If the header row has no `email` column, the preview displays an error instead.
+
+### Admin pages
+
+| HTTP method | Slug | Description |
+|---|---|---|
+| GET | `/admin/community/invite_users` | Displays the upload form and a paginated list of past CSV imports. Imports that have not been sent yet can be resumed from here. |
+| POST | `/admin/community/invite_users/upload` | Saves the uploaded CSV file as a pending import and redirects to its preview. |
+| GET | `/admin/community/invite_users/:id/preview` | Shows how many users will be invited, skipped and ignored, with a list of the rows, and a button to send the invitations. For an import that has already been sent, displays a summary instead. |
+| POST | `/admin/community/invite_users/:id/send` | Marks the import as sent and creates the invitations in a [background job](/developer-guide/background-jobs/background-jobs). |
+
+All admin pages require the `profiles.manage.all` permission and use the layout set in `USER_INVITES_ADMIN_LAYOUT`. The upload form reads the selected file in the browser and posts its contents, so the CSV is stored as text in the `invite_csv` table.
+
+## Invitation flow
+
+For every row to invite, the module:
+
+1. Creates a user and a profile with the [User module](/developer-guide/modules/platformos-modules/user), using a random password.
+2. Creates a `user_invite` record and publishes the `user_invited` [event](/developer-guide/modules/platformos-modules/core#events).
+3. Handles the event in the background: it generates a token for the user, sets the invitation to expire in six months, and sends the invitation email.
+
+The email contains a **Claim account** link to `/user_invites/:id/edit` with the token. On that page, the invitee fills in the first name, last name and password. When they submit the form to `/user_invites/:id/update`, the module:
+
+1. Checks that the token is valid and the invitation has not expired or been accepted yet.
+2. Validates the fields: all are required, the password must meet the password complexity rules, and the names can have up to 40 characters.
+3. Saves the password and the names, marks the invitation as accepted, and signs the user in.
+4. Publishes the `user_invite_accepted` event and redirects to `/onboarding`.
+
+### Invitation email
+
+The email is sent with the [email sending command of the core module](/developer-guide/modules/platformos-modules/core#email-sending), using the layout set in `USER_INVITES_MAILER_LAYOUT`. The content is rendered by the `modules/user_invites/emails/user_invites/user_invite` partial, and all texts come from the `modules/user_invites/emails.*` translations. The subject is "You are invited to join" followed by the value of `app.site_name`.
+
+{% include 'alert/note', content: 'On staging Instances, <a href="/get-started/build-your-first-app/sending-email-notifications">email sending requires additional configuration</a>.' %}
+
+## Commands
+
+You can use the commands of the module to build your own invitation flows.
+
+Invite a single user (creates the user and the invitation, and publishes `user_invited`, which sends the email):
+
+{% raw %}
+```liquid
+{% function result = 'modules/user_invites/commands/user_invites/create', email: 'jane@example.com', first_name: 'Jane', last_name: 'Doe' %}
+```
+{% endraw %}
+
+The command validates the email address and fails if a user with this email already exists.
+
+Save a CSV file as a pending import:
+
+{% raw %}
+```liquid
+{% function result = 'modules/user_invites/commands/invite_csvs/create', csv: csv_text, filename: 'users.csv', created_by_id: current_profile.user_id %}
+```
+{% endraw %}
+
+Send the invitations for an import (invites the users that do not exist yet in a background job):
+
+{% raw %}
+```liquid
+{% function result = 'modules/user_invites/commands/invite_csvs/send', id: invite_csv.id, csv: invite_csv.csv %}
+```
+{% endraw %}
+
+Accept an invitation (the command used by the claim form):
+
+{% raw %}
+```liquid
+{% function result = 'modules/user_invites/commands/user_invites/accept', object: object %}
+```
+{% endraw %}
+
+The `object` must contain `user_id`, `user_invite_id`, `email`, `first_name`, `last_name`, `password` and `app_host`.
+
+## Queries
+
+| Query | Description |
+|---|---|
+| `modules/user_invites/queries/invite_csvs/search` | Returns a paginated list of imports. Arguments: `page`, `limit` and optionally `status` (`pending` or `sent`). |
+| `modules/user_invites/queries/invite_csvs/find` | Returns an import by `id`. |
+| `modules/user_invites/queries/invite_csvs/parse` | Parses CSV text passed in `csv` and returns the parsed rows, the rows without an email address and the position of the email column. |
+| `modules/user_invites/queries/invite_csvs/preview` | Parses CSV text passed in `csv` and splits the rows into `to_invite`, `skipped` and `invalid`. |
+| `modules/user_invites/queries/user_invites/find` | Returns an invitation by `id`. |
+
+## Events
+
+The module publishes the following [events](/developer-guide/modules/platformos-modules/core#handling-events). Both carry `user_id`, `email`, `user_invite_id` and `app_host`.
+
+| Event | Description |
+|---|---|
+| `user_invited` | Published when an invitation is created. The module handles it to send the invitation email. |
+| `user_invite_accepted` | Published when the invitee claims their account. |
+
+## Data model
+
+The module defines two tables:
+
+* `invite_csv` – an uploaded CSV import, with the properties `filename`, `csv`, `status` (`pending` or `sent`), `created_by_id`, `sent_at` and `sent_count`.
+* `user_invite` – an invitation for a single user, with the properties `user_id`, `sent_at`, `accepted_at` and `expires_at`.
+
+## Customization
+
+You can change the texts of the admin pages, the claim form and the email through the `modules/user_invites/admin.*`, `modules/user_invites/user_invites.*` and `modules/user_invites/emails.*` translations. To change the views or the fields of the claim form (defined in `modules/user_invites/public/lib/queries/user_invite_fields/load.liquid`), [overwrite the module file](/developer-guide/modules/modules#overwriting-a-module-file).
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-user-invites).
+
+## Related topics
+
+* [User module](/developer-guide/modules/platformos-modules/user)
+* [Core module](/developer-guide/modules/platformos-modules/core)
+* [Common styling module](/developer-guide/modules/platformos-modules/common-styling)
+* [platformOS modules](/developer-guide/modules/platformos-modules)
+* [Background jobs](/developer-guide/background-jobs/background-jobs)

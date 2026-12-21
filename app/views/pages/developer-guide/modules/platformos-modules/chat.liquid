@@ -1,0 +1,263 @@
+---
+converter: markdown
+metadata:
+  title: Chat Module
+  description: Real-time chat for platformOS applications, with an inbox, group conversations, Markdown messages, live notifications and push notifications.
+  toc: true
+---
+
+The Chat module is a starting point for adding real-time chat to your platformOS application. It provides an inbox where signed-in users can find each other and exchange messages, group conversations, live notifications on any page of your application, and push notifications for new messages.
+
+The module uses the native platformOS WebSocket support. Before you use it for the first time, we recommend reading [Using WebSockets with platformOS](/use-cases/using-websockets).
+
+## Overview
+
+* An inbox page at `/inbox` with a conversation list, people search and conversation view
+* Conversations between two people and group conversations
+* Messages written in Markdown, with file attachments
+* Live notifications: DOM events and an unread counter you can use on any page
+* Push notifications for new messages, through the [Push Notifications module](/developer-guide/modules/platformos-modules/push-notifications)
+* Permission-based access, with the [RBAC authorization](/developer-guide/modules/platformos-modules/user#rbac-authorization) of the User module
+* Commands, queries and events built with the [Core module](/developer-guide/modules/platformos-modules/core)
+
+## Installation
+
+The Chat module is available on the [Partner Portal Modules Marketplace](https://partners.platformos.com/marketplace/pos_modules/152).
+
+### Prerequisites
+
+* [pos-cli](https://github.com/Platform-OS/pos-cli) installed.
+* Optionally, [platformOS Check](/developer-guide/platformos-check/platformos-check), a linter and language server that works with any IDE supporting the Language Server Protocol. The module is fully compatible with it.
+
+### Installation steps
+
+1. Navigate to your project directory.
+2. Run the installation command:
+
+   ```bash
+   pos-cli modules install chat
+   ```
+
+   This command installs the Chat module with its dependencies and updates or creates the `pos-module.json` file that tracks the modules your project uses.
+
+### Dependencies
+
+* [Core module](/developer-guide/modules/platformos-modules/core)
+* [User module](/developer-guide/modules/platformos-modules/user)
+* [Common Styling module](/developer-guide/modules/platformos-modules/common-styling)
+* [Push Notifications module](/developer-guide/modules/platformos-modules/push-notifications)
+
+## Setup
+
+1. If you haven't done it already, set up the User module by following its [setup instructions](/developer-guide/modules/platformos-modules/user#setup). During this process you create an overwrite of the permissions file, `app/modules/user/public/lib/queries/role_permissions/permissions.liquid`. To create it, run:
+
+   ```bash
+   mkdir -p app/modules/user/public/lib/queries/role_permissions
+   cp modules/user/public/lib/queries/role_permissions/permissions.liquid app/modules/user/public/lib/queries/role_permissions/permissions.liquid
+   ```
+
+2. In the permissions file, add the `chat.inbox` permission to the roles that should have access to the chat at `/inbox`. For example, add it to the `authenticated` role to let all signed-in users use the chat. To let users start group conversations, also add the `chat.groups.create` permission (see [Group conversations](#group-conversations)).
+
+3. Add the following to the `<head>` section of your application layout to get the module's styling:
+
+   {% raw %}
+   ```liquid
+   {% function current_profile = 'modules/user/helpers/current_profile' %}
+   {% render 'modules/common-styling/init', timezone: current_profile.properties.timezone %}
+   <link rel="stylesheet" href="{{ 'modules/user/style/pos-user-form.css' | asset_url }}">
+   <link rel="stylesheet" href="{{ 'modules/chat/style/pos-chat-inbox.css' | asset_url }}">
+   ```
+   {% endraw %}
+
+   The `init` partial of the [Common Styling module](/developer-guide/modules/platformos-modules/common-styling) also formats the dates in the chat in the visitor's language and timezone. If your profiles have a `timezone` property, as in the example above, dates are shown in that timezone instead, and the chat uses it for the dates it renders too. If they don't, leave out the `timezone` parameter.
+
+4. Optionally, overwrite the views you would like to customize by following the guide on [overwriting a module file](/developer-guide/modules/modules#overwriting-a-module-file).
+
+{% include 'alert/note', content: 'The chat scripts load each other without an import map. If your layout still has an importmap script with the pos-chat JavaScript entries from an earlier version of this module, remove those entries, because its root entry could break the module imports of your own application.' %}
+
+### Managing module files
+
+By default, module files are never deleted on deploy, so that you can overwrite some of them even without access to all of them. As the Chat module is fully public, we recommend allowing its files to be deleted on deployment. Add the module and its dependencies to `modules_that_allow_delete_on_deploy` in your [app/config.yml](/developer-guide/platformos-workflow/directory-structure/config):
+
+```yaml
+modules_that_allow_delete_on_deploy:
+  - core
+  - user
+  - common-styling
+  - push_notifications
+  - chat
+```
+
+## Example application
+
+To get a better understanding of the module, create a [new Instance](https://partners.platformos.com/instances/new) and deploy the module repository to it as an application. When you install the module with `pos-cli modules install chat`, only the contents of `modules/chat` are added to your project. The `app` directory of the repository is an example of how to use the module in an application. Pay attention to:
+
+* `app/config.yml` and `app/user.yml`, defined according to the [setup](#setup) instructions.
+* `app/modules/user/public/lib/queries/role_permissions/permissions.liquid`, which shows how to configure permissions by [overwriting a module file](/developer-guide/modules/modules#overwriting-a-module-file).
+* `app/views/partials/header.liquid`, which shows the number of unread conversations on the Inbox link (see [Live notifications](#live-notifications)).
+
+## Inbox
+
+After you complete the [setup](#setup), the chat is available at `/inbox`.
+
+### Endpoints
+
+The module provides the following [resourceful routes](/developer-guide/modules/platformos-modules#resourceful-route-naming-convention):
+
+| HTTP method | Slug | Page file path | Description |
+|---|---|---|---|
+| GET | `/inbox` | `modules/chat/public/views/pages/inbox.liquid` | Renders the chat. `?to_uuid=<profile uuid>` opens the conversation with that profile, and `?to_uuids[]=...&to_uuids[]=...` with several people. The conversation is created when its first message is sent, so linking to it is safe |
+| POST | `/api/chat/conversations` | `modules/chat/public/views/pages/api/conversations/create.json.liquid` | Starts a conversation with `participant_uuids`, or returns the existing one. See [Group conversations](#group-conversations) |
+| GET | `/api/chat/notifications.json` | `modules/chat/public/views/pages/api/notifications/show.json.liquid` | The current user's number of unread conversations. See [Live notifications](#live-notifications) |
+| POST | `/api/chat/conversations/participants` | `modules/chat/public/views/pages/api/conversations/participants/create.json.liquid` | Adds people to a conversation. A conversation of two becomes a group |
+| DELETE | `/api/chat/conversations/participants` | `modules/chat/public/views/pages/api/conversations/participants/delete.json.liquid` | Leaves a group |
+
+### Message formatting
+
+Messages are written in Markdown and shown formatted: bold, italic, strikethrough, links (`[text](https://...)`, as well as URLs and email addresses typed without formatting), quotes, bulleted and numbered lists, inline code and code blocks. Every new line is a line break. The message input is a plain text field.
+
+Headings, horizontal rules, tables, images and HTML are not formatted. They are shown as typed, so `<b>` in a message is shown as text, which lets users paste code examples. Links open in a new tab with `rel="nofollow noopener noreferrer ugc"`, and only `http`, `https` and `mailto` links keep their URL.
+
+Messages are stored as typed and formatted when they are shown, by the `modules/chat/helpers/message_html` helper, so older messages are shown formatted too. The HTML it can output is limited by the allowlist of the platformOS `markdown` filter. The previews in the conversation list, in live notifications and in push notifications show the text without its Markdown.
+
+### Who can be found and messaged
+
+The search in the inbox finds people by their name (not by their email) and only lists people who can use the chat, that is, people whose roles have the `chat.inbox` permission. A conversation can only be started with someone who can use the chat.
+
+To add your own rules on who may contact whom, overwrite `modules/chat/public/lib/commands/conversations/find_or_create/check.liquid`. It receives the `participant_ids` of the conversation about to be started and the `current_profile`, and returns an object with `valid` and `errors`. Use the module's default implementation as a starting point.
+
+## Group conversations
+
+A conversation has two or more people. A conversation of more than two people is a group. There is no other difference: every message, live notification and push notification goes to everyone in the conversation.
+
+In the inbox, the **New conversation** button (`/inbox?new=true`) opens a people picker. Picking one person opens the conversation between the two of you, picking more opens the group of exactly those people, or an empty one that is started with its first message. A group shows the stacked avatars and names of its people. The **+** button in the conversation header adds people, either to a group or to a conversation of two, which then becomes a group with its whole history. In a group, each message shows its author's avatar and name.
+
+Avatars come from the profiles returned by the User module's `modules/user/profiles/search` GraphQL query (`avatar.photo.versions.sm`). Overwrite that query to add your profiles' avatars. Without them, people are shown by their initials.
+
+Groups are opt-in: starting one, or turning a conversation of two into a group, requires the `chat.groups.create` permission in addition to `chat.inbox`. Without it, the **+** button is not shown in a conversation of two. Grant it in your permissions overwrite, for example `"authenticated": ["chat.inbox", "chat.groups.create"]`.
+
+* A conversation has no name and no admins. It is identified by its people. Starting a conversation with the same people as an existing one opens the existing one (if there are several, the one with the newest message).
+* Adding someone to a conversation of two makes it a group. The two people then no longer have a conversation of their own, so opening the chat with the other one (with `to_uuid`) starts a new, empty one.
+* Anyone in a group can add people to it. New members see the whole history, and the conversation is unread for them. The conversation shows who added whom, for example "Anna Smith added Bob Jones". Nobody is notified of that line, and it doesn't make the conversation unread. Its text is the `modules/chat/system.participants_added` translation.
+* Anyone can leave a group of three or more people, but nobody can remove anyone else. A conversation of two can't be left, so a group whose people leave until there are two becomes the conversation of those two.
+* The people a group is started with, and the people added to it, have to pass the same rule as starting a conversation (see [Who can be found and messaged](#who-can-be-found-and-messaged)), so your overwrite of that rule applies to groups too.
+* A group has at most 50 people, its creator included. To change the limit, set the `CHAT_GROUP_MAX_PARTICIPANTS` constant. Every message is delivered to each person, so keep it small.
+* Like any conversation, a group is only listed once it has a message.
+
+Someone who leaves a group while it is open in their inbox keeps receiving its new messages there until they close it or the connection is lost, because the live view is only authorized when it is opened. They can't send messages any more.
+
+### Group conversation endpoints
+
+All three endpoints accept JSON or form data with the CSRF token in the `X-CSRF-Token` header, and identify people by the uuid of their profile:
+
+| Request | Parameters | Response |
+|---|---|---|
+| `POST /api/chat/conversations` | `participant_uuids`: the uuids of the other people, one for a conversation of two, more for a group. Returns the existing conversation of exactly these people if there is one. Requests sent at the same time start only one conversation | `{ "id": "12" }`. `422` with `{ "errors": { "participant_uuids": [...] } }` for an unknown uuid, nobody else or too many people, with `{ "errors": { "group": [...] } }` for a group without the `chat.groups.create` permission, or with the errors of your `find_or_create/check` overwrite |
+| `POST /api/chat/conversations/participants` | `conversation_id`, `participant_uuids`: the people to add | `{ "id": "12", "added_participant_uuids": [...] }` with the people who weren't in the conversation yet. `404` when the user isn't in the conversation. `422` for a conversation of two without `chat.groups.create`, and as above |
+| `DELETE /api/chat/conversations/participants` | `conversation_id` | `{ "id": "12" }`. `404` when the user isn't in the conversation. `422` for a conversation of two people |
+
+### Commands
+
+You can do the same from Liquid with these commands. Each takes the `current_profile` performing the action, and profile IDs instead of uuids:
+
+| Command | Object |
+|---|---|
+| `modules/chat/commands/conversations/find_or_create` | `participant_ids`. Returns the existing conversation of these people, or starts a new one |
+| `modules/chat/commands/conversations/create` | `participant_ids`. Always starts a new conversation |
+| `modules/chat/commands/conversations/add_participants` | `conversation_id`, `participant_ids` |
+| `modules/chat/commands/conversations/leave` | `conversation_id` |
+
+### Conversation events
+
+The module publishes [Core module events](/developer-guide/modules/platformos-modules/core#events) you can add consumers for, for example to send an email:
+
+| Event | Payload |
+|---|---|
+| `chat_participants_added` | `conversation_id`, `participant_ids` (the people added), `added_by_id` |
+| `chat_participant_left` | `conversation_id`, `participant_id` |
+
+The people added, and the person who left, get a live notification of the `conversation_joined` or `conversation_left` type with their new number of unread conversations, so the badges and the conversation list stay up to date. No `pos-chat:message` event is dispatched for them.
+
+## Live notifications
+
+Any page of your application, not only `/inbox`, can react to new messages as they arrive, for example by showing a toast or a badge with the number of unread conversations. The module sends every new message to its recipients over a WebSocket, and its JavaScript turns it into DOM events dispatched on `document`, so your code doesn't have to handle the WebSocket itself.
+
+Render the notifications partial once in your layout, for example in the `<head>`:
+
+{% raw %}
+```liquid
+{% render 'modules/chat/notifications/init' %}
+```
+{% endraw %}
+
+It renders nothing for visitors who aren't signed in or can't use the chat (the `chat.inbox` permission). For everyone else, it sets up the live notifications on the page. On the inbox page, the chat uses the same connection, so the page opens only one WebSocket.
+
+The inbox page starts the live notifications by itself to keep its conversation list up to date: a new message moves its conversation to the top without reloading the page, and a conversation read in another tab or on another device is no longer shown as unread. You only need the partial on the other pages.
+
+### Unread conversations badge
+
+To show the number of unread conversations, add the `data-pos-chat-unread-conversations` attribute to any element. The module puts the number in it and hides the element when there are none:
+
+```html
+<a href="/inbox">Inbox <span class="my-badge" data-pos-chat-unread-conversations hidden></span></a>
+```
+
+The current number is also available as `window.pos.modules.chat.notifications.unread_conversations` (`null` until it's known).
+
+### Browser events
+
+For anything else, like a toast, listen to the events:
+
+```js
+document.addEventListener('pos-chat:message', event => {
+  // the text as typed - escape it before putting it into HTML
+  if(!event.detail.active){
+    showToast(`${event.detail.sender_name}: ${event.detail.preview}`, event.detail.url);
+  }
+});
+
+document.addEventListener('pos-chat:unread', event => {
+  console.log(event.detail.unread_conversations);
+});
+```
+
+| Event | When | `event.detail` |
+|---|---|---|
+| `pos-chat:message` | A new message from someone else arrived in one of the user's conversations. Dispatched once per message, even if the server delivers it twice, and in only one of the user's open tabs | `message_id`, `conversation_id`, `sender_id`, `sender_name`, `sender_avatar_url` (`null` when your profiles have no avatar), `message` (the text as typed, escape it before putting it into HTML), `preview` (the text on one line without its Markdown, cut to 150 characters, or "Sent an image" or "Sent an attachment" for a message with files only; escape it too), `attachment_count`, `created_at`, `url` (the inbox opened on that conversation), `active` (`true` when the inbox on this page has that conversation open and the tab is visible) |
+| `pos-chat:unread` | The number of unread conversations changed: when the page loads, when a new message arrives, and when the user reads a conversation in any tab or on any device | `unread_conversations` |
+
+`pos-chat:unread` may carry more counters in the future, so read the one you need by name.
+
+With the application open in several tabs, `pos-chat:message` is dispatched in only one of them, so a toast or a sound isn't repeated. The tabs agree on it among themselves over a `BroadcastChannel`, which adds about 0.2 seconds: the tab that has the conversation open and visible handles it, otherwise the focused tab, otherwise a visible one, otherwise the one focused last. `pos-chat:unread` and the badges are updated in every tab. To run code in every tab, use `window.pos.modules.chat.notifications.onMessage(detail => ...)`. The callback receives the same `detail`, and the method returns a function that removes the callback.
+
+### Unread count endpoint
+
+The page doesn't count the unread conversations itself, so it isn't slowed down by it. The client reads the number from `GET /api/chat/notifications.json`, which returns `{ "unread_conversations": 3, "unread_at": "..." }`, after the page has loaded. It reads it again every time the connection opens or comes back after being lost, so the badge stays correct. Messages sent while the client was disconnected don't dispatch `pos-chat:message` afterwards. You can call the endpoint yourself too, for example from a native app.
+
+If your application sets `window.pos.profile` itself, the module keeps it and only adds the `id` when it's missing.
+
+## Push notifications
+
+The module sends a push notification for new messages through the [Push Notifications module](/developer-guide/modules/platformos-modules/push-notifications). To avoid a notification for every message in a burst, it waits about 10 seconds after a message and only sends a notification for the last one. The notification goes to every other person in the conversation who hasn't read the message yet and can use the chat. It contains the sender's name, a one-line preview of the message, and a link to the conversation in the inbox.
+
+For users to receive the notifications, set up the Push Notifications module: its keys, the subscribe button and the service worker.
+
+## Customizing the looks
+
+The chat uses the styling of the [Common Styling module](/developer-guide/modules/platformos-modules/common-styling). To change the colors, fonts and spacings, override the CSS variables defined in `modules/common-styling/style/pos-config.css` in your own CSS file. For deeper changes, use standard CSS, or [overwrite](/developer-guide/modules/modules#overwriting-a-module-file) any Liquid partial used by the chat to change its HTML structure.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-chat).
+
+## Related topics
+
+* [Using WebSockets with platformOS](/use-cases/using-websockets)
+* [WebSocket Module](/developer-guide/modules/platformos-modules/websocket)
+* [Push Notifications Module](/developer-guide/modules/platformos-modules/push-notifications)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [Common Styling Module](/developer-guide/modules/platformos-modules/common-styling)
+* [User](/developer-guide/users/user)
+* [Sessions](/developer-guide/users/session)
+* [Authentication](/developer-guide/users/authentication)

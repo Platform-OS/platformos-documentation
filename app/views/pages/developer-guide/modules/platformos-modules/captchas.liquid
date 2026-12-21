@@ -1,0 +1,273 @@
+---
+converter: markdown
+metadata:
+  title: Captchas Module
+  description: A swappable captcha abstraction for platformOS that renders a provider widget and verifies its token server-side with one uniform interface.
+  toc: true
+---
+
+The **Captchas** module is a generic, swappable captcha abstraction for platformOS. It does two jobs, the same way for every provider:
+
+1. **Renders** the active provider's widget into a form with the `modules/captchas/widget` partial.
+2. **Verifies** the token the widget injects on submit by calling the provider's `siteverify` endpoint server-side and returning a normalized pass/fail result from the `modules/captchas/commands/captcha/verify` command.
+
+The module knows nothing about any specific provider. Each provider is a separate module named `captchas_<key>`, and the abstraction dispatches to it by naming convention, the same pattern the [User module](/developer-guide/modules/platformos-modules/user#oauth2) uses for OAuth providers. Installing a provider module is all it takes to enable it, and adding a new provider requires no changes to the Captchas module.
+
+{% include 'alert/note', content: 'None of the providers rely on the built-in platformOS `spam_protection` tag. Every provider verifies through a plain server-side `siteverify` API call. The value of this module is one uniform, swappable interface, plus support for providers the built-in tag does not cover, such as Cloudflare Turnstile.' %}
+
+## Providers
+
+The official provider modules are:
+
+| Provider key | Module | Notes |
+|---|---|---|
+| `turnstile` | [Captchas Turnstile](/developer-guide/modules/platformos-modules/captchas-turnstile) | Cloudflare Turnstile: passive or invisible, public test keys available |
+| `hcaptcha` | [Captchas hCaptcha](/developer-guide/modules/platformos-modules/captchas-hcaptcha) | hCaptcha: pass `expected_sitekey` because secrets are account-wide |
+| `recaptcha` | [Captchas reCAPTCHA v2](/developer-guide/modules/platformos-modules/captchas-recaptcha) | Google reCAPTCHA v2 (checkbox or invisible) |
+| `recaptcha3` | [Captchas reCAPTCHA v3](/developer-guide/modules/platformos-modules/captchas-recaptcha3) | Google reCAPTCHA v3: invisible, score-based |
+
+You can also write your own provider, see [Writing a provider module](#writing-a-provider-module).
+
+## Installation
+
+You do not usually install the Captchas module directly. Install one (or more) provider modules instead: each one pulls in `captchas` as a dependency.
+
+```bash
+pos-cli modules install captchas_turnstile   # or captchas_hcaptcha / captchas_recaptcha / captchas_recaptcha3
+pos-cli deploy <env>
+```
+
+The Captchas module has no runtime dependencies. Its test suite uses the [Tests module](/developer-guide/modules/platformos-modules/tests) as a development dependency.
+
+## Keys are caller-supplied
+
+The module **stores no keys**. You pass the **public site key** to the widget (rendered client-side) and the **secret key** to `verify` (server-side only), typically read from platformOS constants.
+
+For the common case of one widget per instance, which is the recommended setup, set `CAPTCHA_DEFAULT_SITE_KEY` and `CAPTCHA_DEFAULT_SECRET` once (see [Site key selection](#site-key-selection) and [Secret selection](#secret-selection)) and skip passing `site_key` and `secret` at every call site. Use a provider-specific constant name (for example `CAPTCHA_TURNSTILE_MKTG_SITE_KEY`) only when you need multiple keys on one instance, where extra forms pass their own key explicitly instead of relying on the default:
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SITE_KEY --value "0x4AAA..."
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SECRET --value "0x4AAA..."
+
+# A second widget/site on the same instance: an extra pair of constants, passed explicitly
+pos-cli constants set <env> --name CAPTCHA_TURNSTILE_MKTG_SITE_KEY --value "0x4AAA..."
+pos-cli constants set <env> --name CAPTCHA_TURNSTILE_MKTG_SECRET --value "0x4AAA..."
+```
+
+Each provider page describes where to get keys for that provider.
+
+{% include 'alert/warning', content: 'Never hardcode a secret key in templates or commit it to your repository. Site keys are public by design; secret keys are not. Do not log the secret or output it into HTML.' %}
+
+## Usage
+
+The recommended setup is to set `CAPTCHA_DEFAULT_PROVIDER`, `CAPTCHA_DEFAULT_SITE_KEY`, and `CAPTCHA_DEFAULT_SECRET` once per instance, then invoke the widget and `verify` without `provider`, `site_key`, or `secret`. All three resolve from constants, and swapping providers later is a constant change rather than a template change:
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_PROVIDER --value "turnstile"
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SITE_KEY --value "0x4AAA..."
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SECRET --value "0x4AAA..."
+```
+
+{% raw %}
+```liquid
+{# 1. in your form #}
+{% render 'modules/captchas/widget' %}
+
+{# 2. in your POST handler #}
+{% liquid
+  function result = 'modules/captchas/commands/captcha/verify'
+  if result.valid
+    # proceed
+  endif
+%}
+```
+{% endraw %}
+
+Pass `provider`, `site_key`, or `secret` explicitly only when a call site needs to deviate from the instance default, for example a second widget using a different provider or key:
+
+{% raw %}
+```liquid
+{% render 'modules/captchas/widget',
+     provider: 'turnstile',
+     site_key: context.constants.CAPTCHA_TURNSTILE_MKTG_SITE_KEY %}
+
+{% liquid
+  function result = 'modules/captchas/commands/captcha/verify',
+    provider: 'turnstile', secret: context.constants.CAPTCHA_TURNSTILE_MKTG_SECRET
+%}
+```
+{% endraw %}
+
+### Displaying errors
+
+`result.errors` maps fields to arrays of **already-translated messages**, so you can render them as-is without the `t` filter. They can go straight into the form error partial of the [Common Styling module](/developer-guide/modules/platformos-modules/common-styling):
+
+{% raw %}
+```liquid
+{% render 'modules/common-styling/forms/error_list', name: 'captcha', errors: result.errors.captcha %}
+```
+{% endraw %}
+
+Or render them all:
+
+{% raw %}
+```liquid
+{% for error in result.errors %}
+  {% for message in error[1] %}<p>{{ message }}</p>{% endfor %}
+{% endfor %}
+```
+{% endraw %}
+
+{% include 'alert/important', content: 'Never choose the secret based on client input. Fix the provider server-side and read its secret from a constant. If an attacker controls which provider, and therefore which secret, verifies a request, they can steer verification to a weaker path.' %}
+
+### Provider selection
+
+You can pass `provider` explicitly. If you omit it, it resolves to the `CAPTCHA_DEFAULT_PROVIDER` constant. There is no built-in fallback: with neither set, the widget renders only an HTML comment and `verify` fails with `unsupported_provider`. Values are normalized (trimmed and lowercased).
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_PROVIDER --value "turnstile"
+```
+
+A provider is **available** when its module (`captchas_<key>`) is installed. The module detects this through the `provider.name` translation that every provider module ships. Optionally, you can set `CAPTCHA_ENABLED_PROVIDERS` to a comma-separated allow-list (for example `turnstile,hcaptcha`): when set, only the listed keys dispatch, even if more provider modules are installed. When unset, any installed provider works.
+
+An unavailable provider never causes a hard error: the widget degrades to a logged HTML comment, and `verify` returns `valid: false` with the `modules/captchas/errors.unsupported_provider` message.
+
+### Site key selection
+
+You can pass `site_key` (widget only) explicitly. If you omit it, it resolves to the `CAPTCHA_DEFAULT_SITE_KEY` constant. There is no built-in fallback: with neither set, the widget logs an error and emits an HTML comment. Only whitespace is trimmed, because site keys are case-sensitive.
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SITE_KEY --value "0x4AAA..."
+```
+
+### Secret selection
+
+You can pass `secret` (verify only) explicitly. If you omit it, it resolves to the `CAPTCHA_DEFAULT_SECRET` constant. There is no built-in fallback: with neither set, `verify` fails closed with `secret_missing` and makes no network call. Only whitespace is trimmed, because secrets are case-sensitive.
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SECRET --value "0x4AAA..."
+```
+
+## API reference
+
+### Widget partial
+
+Partial: `modules/captchas/widget`
+
+**Use `render`, not `include`**, for this partial. It pulls in the provider widget with `include`, which shares scope; rendering the dispatcher keeps that scope contained.
+
+| Parameter | Required | Description |
+|---|---|---|
+| `site_key` | no | The provider's public site key. Defaults to `CAPTCHA_DEFAULT_SITE_KEY`. If neither is available, the widget logs an error and emits an HTML comment. |
+| `provider` | no | Provider key. Defaults to `CAPTCHA_DEFAULT_PROVIDER`. |
+| `options` | no | Hash of provider-specific widget options, described on each provider page. Build it with `parse_json` or `hash_merge`; inline hash literals are nil at runtime. |
+
+### Verify command
+
+Command: `modules/captchas/commands/captcha/verify`
+
+| Parameter | Required | Description |
+|---|---|---|
+| `provider` | no | Provider key. Defaults to `CAPTCHA_DEFAULT_PROVIDER`. |
+| `secret` | no | Provider secret key (server-side). Defaults to `CAPTCHA_DEFAULT_SECRET`. If neither is available, verification fails closed with `secret_missing`. |
+| `token` | no | The widget token. Defaults to the provider's response field in `context.params`. |
+| `response_field_name` | no | Form field the widget wrote the token to. Overrides the provider default; only needed if you set the widget's `response_field_name` option. |
+| `remote_ip` | no | Optional visitor IP forwarded to the provider. |
+| `expected_sitekey` | no | For providers whose secrets are account-wide rather than per-widget: the site key the token must have been issued for. |
+| `expected_hostname` | no | Hostname allow-list (a single host or comma-separated list, for example `example.com,www.example.com`). The hostname reported by the provider must match one exactly (case-insensitive) or verification fails. Defends against tokens solved on another domain. |
+| `min_score` | no | Score-based providers only: minimum score required to pass. |
+| `expected_action` | no | Score-based providers only: required action name. |
+
+The command returns:
+
+| Field | Description |
+|---|---|
+| `valid` | **The** result: `true` only after a successful verification that also passes all policy checks. Branch on this. |
+| `success` | The provider's raw verdict, before hostname, score, and action checks. |
+| `provider` | Resolved provider key. |
+| `token_field` | The form field the token was read from. |
+| `response` | Parsed provider response (hash). |
+| `score`, `action` | Score-based providers only. |
+| `errors` | Hash of field (`token`, `secret`, `provider`, `captcha`) to an array of translated messages, ready to display. |
+
+### Error messages
+
+Messages are translated when the error is set, so you do not need the `t` filter at the call site. The module ships all underlying keys under `modules/captchas/errors` (in English and Polish), so the copy lives in one namespace regardless of provider:
+
+- `token_missing`
+- `secret_missing`
+- `unsupported_provider`
+- `request_failed`
+- `verification_failed`
+- `hostname_mismatch`
+- `low_score`
+- `action_mismatch`
+
+You can override any of them the usual way, by [overwriting the module file](/developer-guide/modules/modules#overwriting-a-module-file) `modules/captchas/public/translations/<locale>.yml` in your application.
+
+## How verification works
+
+The `verify` command runs a build, check, and execute chain (the same command pattern the [Core module](/developer-guide/modules/platformos-modules/core#command-workflow) uses):
+
+- **Build** resolves the provider. When it is available, it asks the provider module's `helpers/config` function for the default token field and reads the token from `context.params`.
+- **Check** fails closed (without a network call) when the token or secret is missing, or the provider is unavailable.
+- **Execute** re-checks availability (so a missing provider module yields a graceful error, never a hard one), dispatches to `modules/captchas_<key>/commands/verify` (one `siteverify` HTTP call), then applies the generic `expected_hostname` allow-list to the provider response.
+
+Every failure path leaves `valid: false`. The module **fails closed**: no verification call means no pass.
+
+{% include 'alert/warning', content: 'The server-side verify call is a normal, billable platformOS API call. It is not exempt from API usage billing. Each call to `verify` performs one outbound `siteverify` request.' %}
+
+## Writing a provider module
+
+A provider is a separate platformOS module named `captchas_<key>` (where `<key>` uses lowercase `a-z0-9_`) that declares `"captchas": "^1.1.0"` in its dependencies. The abstraction dispatches to it purely by naming convention, with no registration needed. A provider module must expose:
+
+1. **`modules/captchas_<key>/widget`** (`public/views/partials/widget.liquid`): receives `site_key` (string) and `options` (hash). It is pulled in with `include` (shared scope), so prefix internal variables (for example `captcha_...`) and use `context.exports.captcha.*` for load-once script guards. That namespace is reserved for captcha providers; pick a key unique to your provider, for example `myprovider_script_loaded`.
+2. **`modules/captchas_<key>/helpers/config`** (`public/lib/helpers/config.liquid`): a function returning a hash with at least `response_field`, the form field your widget writes the token into.
+3. **`modules/captchas_<key>/commands/verify`** (`public/lib/commands/verify.liquid`): a function that takes `object` and returns it with:
+   - `response`: the parsed provider response (include `hostname` when your provider reports it, so `expected_hostname` works),
+   - `success`: the provider's raw verdict,
+   - `valid`: the final boolean. **Fail closed** on transport errors, non-200 responses, non-JSON bodies, and a missing success field,
+   - `errors`: set with `modules/captchas/helpers/add_error`, which translates the message and appends it to the field. Pass `errors: object.errors`, `field_name: 'captcha'`, and a `modules/captchas/errors.*` key (`request_failed`, `verification_failed`, and for score-based providers `low_score` or `action_mismatch`).
+
+   The incoming `object` carries `secret`, `token`, `remote_ip`, `expected_sitekey`, `min_score`, `expected_action`, and the current `errors`. Read what applies to your provider.
+4. **`public/translations/en/provider.yml`** (and one per supported locale, at minimum also `pl/`) with `provider: { name: "..." }`. This is **required**: the abstraction checks the `modules/captchas_<key>/provider.name` translation to detect that your module is installed.
+
+Example of adding an error inside a provider's `verify` command:
+
+{% raw %}
+```liquid
+{% liquid
+  function updated_errors = 'modules/captchas/helpers/add_error', errors: object.errors, field_name: 'captcha', key: 'modules/captchas/errors.request_failed'
+  assign object.errors = updated_errors
+%}
+```
+{% endraw %}
+
+Do not store the raw translation key: callers display `object.errors` directly. Add your own keys in your module's translations if you need provider-specific copy.
+
+Ship your own `api_calls/` template and `graphql/api_call/send.graphql` for the HTTP call, so the provider stays self-contained. Any of the official provider modules is a ready-made template. To activate your provider, install the module (and add its key to `CAPTCHA_ENABLED_PROVIDERS` if you use the allow-list).
+
+## Testing
+
+The module repository contains an example application (not distributed with the module) with unit tests and a **fake provider** (`captchas_test`) that implements the provider contract deterministically, without network calls. The dispatch, availability, fail-closed, and hostname tests run against it. To run the tests, deploy the example application to a test instance and run:
+
+```bash
+pos-cli deploy <env>
+pos-cli test run <env>
+```
+
+The test suite assumes that `CAPTCHA_DEFAULT_PROVIDER`, `CAPTCHA_DEFAULT_SITE_KEY`, and `CAPTCHA_DEFAULT_SECRET` are unset on the test instance, and that `CAPTCHA_ENABLED_PROVIDERS` is unset (or contains `test`). Provider-specific tests, such as real `siteverify` round-trips against public test keys, live with each provider module.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-captchas).
+
+## Related topics
+
+* [Captchas Turnstile Module](/developer-guide/modules/platformos-modules/captchas-turnstile)
+* [Captchas hCaptcha Module](/developer-guide/modules/platformos-modules/captchas-hcaptcha)
+* [Captchas reCAPTCHA v2 Module](/developer-guide/modules/platformos-modules/captchas-recaptcha)
+* [Captchas reCAPTCHA v3 Module](/developer-guide/modules/platformos-modules/captchas-recaptcha3)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [platformOS Modules](/developer-guide/modules/platformos-modules)
+* [Installing a module](/developer-guide/modules/installing-a-module)

@@ -1,0 +1,271 @@
+---
+converter: markdown
+metadata:
+  title: OpenAI Module
+  description: The OpenAI module connects your platformOS application to the OpenAI Embeddings, Chat Completions and Responses APIs and manages platformOS Embeddings.
+  toc: true
+---
+
+The **OpenAI module** integrates the [OpenAI Embeddings API](https://platform.openai.com/docs/guides/embeddings) with [platformOS Embeddings](/developer-guide/embeddings/embeddings). It provides [commands](/developer-guide/modules/platformos-modules/core#commands-and-business-logic) and [queries](/developer-guide/modules/platformos-modules/core#queries) to create, read, update, and delete embeddings, and to call the OpenAI Chat Completions and Responses APIs from Liquid.
+
+Use it when you want to add semantic search, the retrieval step of Retrieval-Augmented Generation (RAG), or GPT-based content processing to your application.
+
+## Overview
+
+The module provides:
+
+* [A call to the OpenAI Embeddings API](#fetching-embeddings) that turns text into embeddings
+* [Embeddings CRUD operations](#embeddings-crud-operations) on platformOS Embeddings
+* [A call to the OpenAI Chat Completions API](#chat-completions)
+* [A call to the OpenAI Responses API](#responses)
+* [Example applications](#example-applications) for AI-enhanced search and hashtag generation
+
+## Installation
+
+Install the module with pos-cli in your project directory:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli modules install openai
+</code></pre>
+
+This command installs the OpenAI module together with its dependencies and updates or creates the `pos-module.json` file in your project root to track module configurations.
+
+The module depends on:
+
+* [Core module](/developer-guide/modules/platformos-modules/core)
+
+The module is compatible with [platformOS Check](/developer-guide/platformos-check/platformos-check), a linter and language server that works with any IDE that supports the Language Server Protocol.
+
+### Setup
+
+1. [Create an OpenAI API key](https://platform.openai.com/docs/quickstart) following the official OpenAI instructions.
+2. Store the key in the `modules/openai/OPENAI_SECRET_TOKEN` [constant](/api-reference/liquid/platformos-objects). The module uses it to build the authorization header for every request to OpenAI.
+
+The module also reads two optional constants:
+
+| Constant | Default | Purpose |
+|---|---|---|
+| `modules/openai/OPENAI_MODEL` | `text-embedding-ada-002` | The model used to generate embeddings. |
+| `modules/openai/OPENAI_VERSION` | `v1` | The OpenAI API version used in request URLs. |
+
+### Managing module files
+
+By default, module files are never deleted during deployment. Developers might not have access to all files of a module, and this way they can still overwrite some of them without breaking anything. Because the OpenAI module is fully public, we recommend allowing deletion on deploy. Add the module to `modules_that_allow_delete_on_deploy` in `app/config.yml`:
+
+```yaml
+modules_that_allow_delete_on_deploy:
+- openai
+```
+
+## Fetching embeddings
+
+The `modules/openai/commands/openai/fetch_embeddings` command (`modules/openai/public/lib/commands/openai/fetch_embeddings.liquid`) calls `https://api.openai.com/v1/embeddings` and automatically adds the authorization header based on the `modules/openai/OPENAI_SECRET_TOKEN` constant.
+
+The command takes an `object` as input: a string or an array of strings that you want to transform into embeddings. It returns the JSON response from OpenAI containing the embeddings.
+
+{% include 'alert/note', content: 'By default, the module uses the <code>text-embedding-ada-002</code> model, because platformOS expects embeddings with a length of 1536.' %}
+
+Transforming a string into an embedding:
+
+{% raw %}
+```liquid
+{% assign object = "hello world" %}
+{% function response = 'modules/openai/commands/openai/fetch_embeddings', object: object %}
+```
+{% endraw %}
+
+Transforming an array of strings into embeddings:
+
+{% raw %}
+```liquid
+{% assign object = "hello world,this can be a long text" | split: ',' %}
+{% function response = 'modules/openai/commands/openai/fetch_embeddings', object: object %}
+```
+{% endraw %}
+
+## Embeddings CRUD operations
+
+The module provides commands to create, update, and delete platformOS Embeddings, and a query to search them.
+
+### Create
+
+To store an embedding returned by the OpenAI Embeddings API, use the `modules/openai/commands/embeddings/create` command:
+
+{% raw %}
+```liquid
+{% liquid
+  assign pos_embedding_input = {}
+  assign metadata = {}
+
+  # metadata lets you cache any relevant data to avoid extra database queries
+  assign metadata['title'] = "A title"
+  assign pos_embedding_input['metadata'] = metadata
+
+  # assumes response is the result of fetch_embeddings invoked for one string;
+  # the embedding must have a length of 1536
+  assign pos_embedding_input['embedding'] = response.data.first.embedding
+
+  # usually you want to cache the original input that was transformed into the embedding
+  assign pos_embedding_input['content'] = "Hello world"
+
+  function pos_embedding = 'modules/openai/commands/embeddings/create', object: pos_embedding_input
+%}
+```
+{% endraw %}
+
+The command validates that `embedding` is present and has a length of 1536, and that `content` is present. You can also pass an optional `token_count`.
+
+### Update
+
+To update an existing embedding, use the `modules/openai/commands/embeddings/update` command. The input is the same as for create, with one addition: the `id` of the embedding you want to update.
+
+{% raw %}
+```liquid
+{% liquid
+  # ...
+  assign pos_embedding_input['id'] = embedding.id
+  function pos_embedding = 'modules/openai/commands/embeddings/update', object: pos_embedding_input
+%}
+```
+{% endraw %}
+
+### Delete
+
+To delete an existing embedding, use the `modules/openai/commands/embeddings/delete` command:
+
+{% raw %}
+```liquid
+{% function pos_embedding = 'modules/openai/commands/embeddings/delete', id: embedding.id %}
+```
+{% endraw %}
+
+### Search
+
+To use embeddings, search them with the `modules/openai/queries/embeddings/search` query. Results are sorted by their distance to the embedding you pass in `related_to`. For example, when a user enters a search query, you transform it into an embedding with the `fetch_embeddings` command and retrieve the five most relevant embeddings:
+
+{% raw %}
+```liquid
+{% function related_embeddings = 'modules/openai/queries/embeddings/search', related_to: embedding, limit: 5 %}
+```
+{% endraw %}
+
+The query accepts these parameters:
+
+| Parameter | Description |
+|---|---|
+| `related_to` | The embedding vector (an array of numbers) to compare against. |
+| `limit` | The maximum number of results per page. |
+| `page` | The page number. Defaults to `1`. |
+| `metadata` | An optional filter on the embeddings metadata. |
+
+It returns the embeddings with `id`, `metadata`, `embedding`, `content`, and `token_count`, together with pagination information.
+
+## Chat completions
+
+The `modules/openai/commands/openai/chat/completions` command (`modules/openai/public/lib/commands/openai/chat/completions.liquid`) calls the [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat) and automatically adds the authorization header based on the `modules/openai/OPENAI_SECRET_TOKEN` constant.
+
+{% raw %}
+```liquid
+{% function response = 'modules/openai/commands/openai/chat/completions', object: request_object %}
+```
+{% endraw %}
+
+The command takes an `object` with these options:
+
+| Option | Required | Description |
+|---|---|---|
+| `model` | No | The OpenAI model to use. Defaults to `gpt-4o-mini`. |
+| `temperature` | No | Controls the randomness of the output. Defaults to `1`. |
+| `system_message` | No | The system message that sets the behavior of the model. |
+| `user_message` | Yes | The main text prompt from the user. |
+| `user_images` | No | An array of image URLs or Base64-encoded images to include in the prompt. |
+| `response_format_schema_json` | No | A JSON schema (the properties of the response object) that defines the structure of the expected response. |
+
+The command returns the model's answer parsed as JSON. If the request is invalid or OpenAI responds with an error, it logs the error and returns `null`.
+
+{% include 'alert/tip', content: 'Always provide <code>response_format_schema_json</code> to get structured (JSON) output and predictable results. See <a href="https://platform.openai.com/docs/guides/structured-outputs">Structured Outputs</a> in the OpenAI documentation.' %}
+
+## Responses
+
+The `modules/openai/commands/openai/responses/create` command (`modules/openai/public/lib/commands/openai/responses/create.liquid`) calls the [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses/create) and automatically adds the authorization header based on the `modules/openai/OPENAI_SECRET_TOKEN` constant.
+
+{% raw %}
+```liquid
+{% function response = 'modules/openai/commands/openai/responses/create', object: request_object %}
+```
+{% endraw %}
+
+It takes the same options as [chat completions](#chat-completions), plus:
+
+| Option | Required | Description |
+|---|---|---|
+| `response_format_required_fields` | No | An array of field names in the response schema that are required. If not provided, all fields in the schema are required. |
+
+For example, to ask the model for hashtags based on a post's text and images:
+
+{% raw %}
+```liquid
+{% liquid
+  assign response_format_schema_json = {
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+
+  assign request_object = {
+    "system_message": "You are a helpful professional copywriter. You help tag the content of posts.",
+    "user_message": user_message,
+    "user_images": [image_url],
+    "response_format_schema_json": response_format_schema_json,
+    "model": "gpt-4o-mini"
+  }
+
+  function response_object = 'modules/openai/commands/openai/responses/create', object: request_object
+%}
+```
+{% endraw %}
+
+To learn how the Responses API differs from Chat Completions, see [Responses vs. Chat Completions](https://platform.openai.com/docs/guides/responses-vs-chat-completions) in the OpenAI documentation.
+
+## Example applications
+
+The module repository includes two example applications in its `app` directory that you can copy into your application and customize.
+
+### AI-enhanced search with RAG
+
+The example search page, `app/views/pages/openai_search.liquid`, implements AI-enhanced search, which is the first step of Retrieval-Augmented Generation (RAG). You can integrate it with your preferred LLM.
+
+The page is intended for demonstration. It intentionally puts the whole workflow in one file instead of separating business rules from the presentation layer, as recommended in [How to use DevKit](/developer-guide/modules/platformos-modules#how-to-use-devkit). It includes additional checks to ensure the module [setup](#setup) is configured correctly, supports the hCaptcha challenge to prevent spam requests, and demonstrates how to use the commands and queries provided by the module.
+
+#### Transforming existing data into embeddings
+
+The script in `app/lib/commands/openai/commands_to_embeddings.liquid` fetches existing [pages](/developer-guide/pages/pages), filters them according to your needs, and creates embeddings based on their content. This is intended for demonstration purposes: for example, instead of creating embeddings for entire pages, you could create embeddings for specific paragraphs, which can give better results.
+
+You can run the script multiple times. It removes embeddings of pages deleted since the last run, updates embeddings for pages that have changed, and adds embeddings for new pages.
+
+The script assumes that each indexed page has `title` and `description` [metadata](/developer-guide/pages/metadata). These are required to render the search page efficiently without an extra database query.
+
+#### Keeping embeddings up to date
+
+The example application does not keep embeddings up to date automatically. You can run the script regularly, or, preferably, use [events](/developer-guide/modules/platformos-modules/core#events) to create consumers that update embeddings whenever an entity you track is created, updated, or deleted.
+
+### Hashtag generation with GPT
+
+The example page `app/views/pages/openai_gpt_usage.liquid` uses an OpenAI GPT model to generate hashtags for a post:
+
+1. It creates a prompt that includes the post text, images, and a structured output format.
+2. It sends the prompt to the OpenAI API, which analyzes both the text and the images.
+3. It receives a structured response containing an array of hashtags based on the content.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-openai).
+
+## Related topics
+
+* [Embeddings](/developer-guide/embeddings/embeddings)
+* [platformOS modules](/developer-guide/modules/platformos-modules)
+* [Core module](/developer-guide/modules/platformos-modules/core)
+* [MCP module](/developer-guide/modules/platformos-modules/mcp)
+* [Installing a module](/developer-guide/modules/installing-a-module)

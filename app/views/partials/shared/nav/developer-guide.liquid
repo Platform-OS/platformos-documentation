@@ -348,9 +348,15 @@
 <li class="pt-6 mt-6 mb-2 text-base border-t topic-group border-pos-divider">
   <h3 class="text-base uppercase">Modules</h3>
 </li>
-<li class="{% if cp contains '/developer-guide/modules' %}active{% endif %}">
+{% liquid
+  assign in_devkit = false
+  if cp contains '/developer-guide/modules/platformos-modules'
+    assign in_devkit = true
+  endif
+%}
+<li class="{% if cp contains '/developer-guide/modules' and in_devkit == false %}active{% endif %}">
   <a href="/developer-guide/modules/modules">Modules</a>
-  {% if cp contains '/developer-guide/modules' %}
+  {% if cp contains '/developer-guide/modules' and in_devkit == false %}
     <ul class="submenu">
       {% include "shared/nav/link", href: "/developer-guide/modules/modules", text: "Modules Introduction" %}
       {% include "shared/nav/link", href: "/developer-guide/modules/installing-a-module", text: "Installing a module" %}
@@ -360,16 +366,34 @@
   {% endif %}
 </li>
 
-<li class="{% if cp contains '/modules/platformos-modules' %}active{% endif %}">
+<li class="{% if in_devkit %}active{% endif %}">
   <a href="/developer-guide/modules/platformos-modules">DevKit - platformOS modules</a>
-  {% if cp contains '/developer-guide/platformos-modules' %}
+  {% if in_devkit %}
     <ul class="submenu">
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules", text: "Overview" %}
       {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/core", text: "Core Module" %}
       {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/user", text: "User Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/oauth-google", text: "OAuth Google Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/oauth-github", text: "OAuth GitHub Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/oauth-facebook", text: "OAuth Facebook Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/user-invites", text: "User Invites Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/common-styling", text: "Common Styling Module" %}
       {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/tests", text: "Tests Module" %}
-      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/openai", text: "OpenAI Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/captchas", text: "Captchas Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/captchas-turnstile", text: "Captchas Turnstile Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/captchas-hcaptcha", text: "Captchas hCaptcha Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/captchas-recaptcha", text: "Captchas reCAPTCHA v2 Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/captchas-recaptcha3", text: "Captchas reCAPTCHA v3 Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/chat", text: "Chat Module" %}
       {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/data-export-api", text: "Data Export API Module" %}
-      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/components", text: "Components Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/mcp", text: "MCP Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/openai", text: "OpenAI Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/payments", text: "Payments Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/payments-stripe", text: "Payments Stripe Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/payments-example-gateway", text: "Payments Example Gateway Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/push-notifications", text: "Push Notifications Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/reports", text: "Reports Module" %}
+      {% include "shared/nav/link", href: "/developer-guide/modules/platformos-modules/websocket", text: "WebSocket Module" %}
     </ul>
   {% endif %}
 </li>
