@@ -1,0 +1,66 @@
+---
+converter: markdown
+metadata:
+  title: Payments Example Gateway Module
+  description: A fake payment gateway for the Payments module that lets you simulate successful, failed, and delayed payments during development and testing.
+---
+
+The **Payments Example Gateway** module implements a fake payment gateway for the [Payments module](/developer-guide/modules/platformos-modules/payments). It does not process any money and is meant for development and testing: it lets you simulate a successful, failed, or delayed payment without a real payment provider. It is also a minimal reference for [implementing your own gateway](/developer-guide/modules/platformos-modules/payments#implementing-a-gateway).
+
+The gateway name is `example_gateway`.
+
+## Installation
+
+```bash
+pos-cli modules install payments_example_gateway
+```
+
+**Dependencies:**
+
+* [Payments](/developer-guide/modules/platformos-modules/payments)
+* [Core](/developer-guide/modules/platformos-modules/core)
+
+The gateway needs no configuration: once installed, you can create transactions in the Payments module with the `example_gateway` gateway.
+
+## Usage
+
+Create a transaction with `gateway: 'example_gateway'` and redirect the user to the URL returned by `modules/payments/helpers/pay_url`. Pass `success_url` and `cancel_url` (or `failed_url`) in `gateway_params`:
+
+{% raw %}
+```liquid
+{% liquid
+  if context.params.example_pay
+    assign ids = '["1", "2"]' | parse_json
+    assign object = null | hash_merge: gateway: 'example_gateway', payable_ids: ids, amount_cents: 1001, currency: 'USD'
+    function object = 'modules/payments/commands/transactions/create', object: object
+
+    assign gateway_params = null | hash_merge: success_url: '/success', cancel_url: '/failed'
+    function url = 'modules/payments/helpers/pay_url', transaction: object, gateway_params: gateway_params
+    redirect_to url, status: 303
+  endif
+%}
+<form action="/debug" method="GET">
+  <input type="hidden" name="example_pay" value="1">
+  <button type="submit" id="checkout-button">Checkout</button>
+</form>
+```
+{% endraw %}
+
+## How it works
+
+The module provides two pages under the `/payments/example_gateway` namespace:
+
+- `/payments/example_gateway`: a mock payment page that shows the transaction amount and three buttons: **Payment Success**, **Payment Failed**, and **Payment Success** with a 15-second delay. It returns `404` if the transaction does not exist.
+- `/payments/example_gateway/webhook`: receives the form submission like a webhook from a real gateway. It stores the notification with `modules/payments/commands/gateway_requests/receive`, updates the transaction status to `succeeded` or `failed` with `modules/payments/commands/transactions/update_status`, and redirects the user to the success or failed URL. For the delayed option, the status update runs as a background job.
+
+Because status changes go through the Payments module, your application receives the same `payments_transaction_succeeded` and `payments_transaction_failed` events it would receive from a real gateway.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-payments-example-gateway).
+
+## Related topics
+
+* [Payments Module](/developer-guide/modules/platformos-modules/payments)
+* [Payments Stripe Module](/developer-guide/modules/platformos-modules/payments-stripe)
+* [Core Module](/developer-guide/modules/platformos-modules/core)

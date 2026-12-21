@@ -1,0 +1,119 @@
+---
+converter: markdown
+metadata:
+  title: Captchas reCAPTCHA v2 Module
+  description: Google reCAPTCHA v2 (checkbox or invisible) provider for the Captchas module. Render the widget and verify its token through the generic captcha interface.
+  toc: true
+---
+
+The **Captchas reCAPTCHA v2** module is the Google reCAPTCHA v2 (checkbox or invisible) provider for the [Captchas module](/developer-guide/modules/platformos-modules/captchas). Install it, configure your keys, and the generic `modules/captchas/widget` partial and `modules/captchas/commands/captcha/verify` command work with reCAPTCHA v2, with no other code changes.
+
+- Provider key: `recaptcha`
+- Machine name: `captchas_recaptcha`
+
+For the score-based, invisible reCAPTCHA v3, use the separate [Captchas reCAPTCHA v3 module](/developer-guide/modules/platformos-modules/captchas-recaptcha3).
+
+{% include 'alert/warning', content: 'Do not mix reCAPTCHA v2 and v3 widgets on one page. Both use the Google `api.js` loader, which cannot be loaded twice with different parameters.' %}
+
+## Installation
+
+```bash
+pos-cli modules install captchas_recaptcha
+pos-cli deploy <env>
+```
+
+**Dependencies:**
+
+* [Captchas](/developer-guide/modules/platformos-modules/captchas), installed automatically
+
+## Keys
+
+Register a **v2** site in the [reCAPTCHA admin console](https://www.google.com/recaptcha/admin) using your own Google account. The recommended setup is to store the key pair in the default constants of the Captchas module, so the generic widget and verify calls need no `provider`, `site_key`, or `secret` at any call site:
+
+```bash
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_PROVIDER --value "recaptcha"
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SITE_KEY --value "6Le..."
+pos-cli constants set <env> --name CAPTCHA_DEFAULT_SECRET --value "6Le..."
+```
+
+The site key is public (rendered client-side); the secret is server-side only, so never output it in HTML. Because keys are always passed by the caller or resolved from the defaults above, using multiple key pairs on one instance only requires another pair of constants, passed explicitly at that call site.
+
+## Usage
+
+{% raw %}
+```liquid
+{# in your form #}
+{% render 'modules/captchas/widget' %}
+
+{# in your POST handler #}
+{% function result = 'modules/captchas/commands/captcha/verify' %}
+{% if result.valid %}...{% endif %}
+```
+{% endraw %}
+
+Pass `provider`, `site_key`, or `secret` explicitly only when a call site needs to deviate from the instance default:
+
+{% raw %}
+```liquid
+{% render 'modules/captchas/widget',
+     provider: 'recaptcha',
+     site_key: context.constants.CAPTCHA_RECAPTCHA_MKTG_SITE_KEY %}
+
+{% function result = 'modules/captchas/commands/captcha/verify',
+     provider: 'recaptcha',
+     secret: context.constants.CAPTCHA_RECAPTCHA_MKTG_SECRET %}
+```
+{% endraw %}
+
+The token is read automatically from the `g-recaptcha-response` field in `context.params`.
+
+## Widget options
+
+Pass options as the `options` hash. Build it with `parse_json` or `hash_merge`; inline hash literals are nil at runtime.
+
+| Key | Values |
+|---|---|
+| `theme` | `light` or `dark` |
+| `size` | `normal`, `compact`, or `invisible` |
+| `tabindex` | Tab index |
+| `callback` | Name of a JavaScript function called with the token |
+| `expired_callback`, `error_callback` | Names of JavaScript functions for widget events |
+| `badge` | `bottomright`, `bottomleft`, or `inline` (invisible only) |
+| `language` | `hl` script parameter (applied on first load) |
+| `class_name` | Extra CSS classes on the widget element |
+| `html_id` | `id` attribute on the widget element |
+
+{% include 'alert/note', content: 'The invisible size needs your own JavaScript wiring. The partial renders the widget element but does not execute it automatically: call `grecaptcha.execute()` on submit (or bind the widget to your submit button as described in the Google invisible reCAPTCHA documentation) and handle the token through `callback`. Without that wiring the form submits without a token and verification fails with `token_missing`. For an invisible flow with no custom JavaScript, use the `recaptcha3` or `turnstile` provider.' %}
+
+The loader script (`https://www.google.com/recaptcha/api.js`) is emitted once per page, guarded by `context.exports.captcha.recaptcha_script_loaded`.
+
+## Verification
+
+The `verify` command sends a POST request to `https://www.google.com/recaptcha/api/siteverify` as `application/x-www-form-urlencoded`. It fails closed on transport errors, non-200 responses, and non-JSON bodies (`modules/captchas/errors.request_failed`). A `success: false` answer maps to `modules/captchas/errors.verification_failed`. The `expected_hostname` check (handled by the Captchas module) works with the `hostname` field that reCAPTCHA returns.
+
+Errors are stored with `modules/captchas/helpers/add_error`, which translates the message when it is set, so `result.errors.captcha` holds display-ready text, not translation keys.
+
+{% include 'alert/warning', content: 'The server-side verify call is a normal, billable platformOS API call. Each call to `verify` performs one outbound `siteverify` request.' %}
+
+## Testing
+
+Google publishes automated-testing keys that always pass (the widget shows a warning banner):
+
+| What | Value |
+|---|---|
+| Site key | `6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI` |
+| Secret | `6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe` |
+
+The module repository contains an example application (not distributed with the module) that uses these keys. Deploy it to a staging instance that has the Captchas and [Tests](/developer-guide/modules/platformos-modules/tests) modules, open `/demo`, submit the form, and see the normalized result. `pos-cli test run <env>` runs the unit tests; note that the verify test performs real (billable) siteverify calls against the test keys.
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-captchas-recaptcha).
+
+## Related topics
+
+* [Captchas Module](/developer-guide/modules/platformos-modules/captchas)
+* [Captchas reCAPTCHA v3 Module](/developer-guide/modules/platformos-modules/captchas-recaptcha3)
+* [Captchas Turnstile Module](/developer-guide/modules/platformos-modules/captchas-turnstile)
+* [Captchas hCaptcha Module](/developer-guide/modules/platformos-modules/captchas-hcaptcha)
+* [Google reCAPTCHA documentation](https://developers.google.com/recaptcha/docs/display)

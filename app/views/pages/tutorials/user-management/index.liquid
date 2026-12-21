@@ -7,12 +7,12 @@ converter: markdown
 
 ## Introduction & Quick Start Guide
 
-In this tutorial, you will learn how to build a simple user management application using the **[platformOS User Module](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-user)**. The goal is to understand how authentication works on platformOS, explore the built-in pages provided by the module, and prepare your project for future features such as roles, profile updates, and two-factor authentication.
+In this tutorial, you will learn how to build a simple user management application using the **[platformOS User Module](/developer-guide/modules/platformos-modules/user)**. The goal is to understand how authentication works on platformOS, explore the built-in pages provided by the module, and prepare your project for future features such as roles, profile updates, and two-factor authentication.
 
 We will begin with a clean instance, install and set up the User Module using its installer, and create a minimal homepage.
 In the next chapters, we will extend this foundation step by step to add navigation, sign in/sign out, and user-aware layouts.
 
-{% include 'alert/tip', content: 'You can browse the source code of the User Module in the <a href="https://github.com/Platform-OS/pos-modules/tree/master/pos-module-user">pos-module-user repository</a> to see every page and helper it provides.' %}
+{% include 'alert/tip', content: 'The <a href="/developer-guide/modules/platformos-modules/user">User Module documentation</a> describes every page and helper the module provides.' %}
 
 Before we explore the User Module in detail, follow the steps below to set up your environment and prepare a clean project.
 
@@ -50,7 +50,7 @@ A browser window opens and prompts you to authorize the connection. For further 
 
 ## Step 4: Install the User Module
 
-To work with authentication and profiles, your application needs the User Module. Install it with the following command, which downloads the module source code together with all its dependencies ([core](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-core) and [common-styling](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-common-styling)):
+To work with authentication and profiles, your application needs the User Module. Install it with the following command, which downloads the module source code together with all its dependencies ([core](/developer-guide/modules/platformos-modules/core) and [common-styling](/developer-guide/modules/platformos-modules/common-styling)):
 
 <pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
 pos-cli modules install user
@@ -76,7 +76,7 @@ The installer asks a few questions and performs only the steps you agree to. For
 
 | **Question** | **Answer** | **What it does** |
 | ------------ | ---------- | ---------------- |
-| Generate a starter `app/views/layouts/application.liquid`? | **Yes** | Creates a layout with the `pos-app` class, loads [Common Styling](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-common-styling), and displays flash notifications (toasts). If your project already has layouts, the installer asks which of them to update instead. |
+| Generate a starter `app/views/layouts/application.liquid`? | **Yes** | Creates a layout with the `pos-app` class, loads [Common Styling](/developer-guide/modules/platformos-modules/common-styling), and displays flash notifications (toasts). If your project already has layouts, the installer asks which of them to update instead. |
 | Copy the default RBAC permissions file into `app/`? | **Yes** | Creates an [overwrite](/developer-guide/modules/modules#overwriting-a-module-file) of the permissions file in `app/modules/user/public/lib/queries/role_permissions/permissions.liquid` and adds `core` and `user` to `modules_that_allow_delete_on_deploy` in `app/config.yml`. You will use this file in the [Roles and Permissions](/tutorials/user-management/roles-and-permissions) chapter. |
 | Generate a migration that sets the `USER_DEFAULT_ROLE` constant? | **Yes**, keep the default `member` | Writes a [migration](/developer-guide/platformos-workflow/directory-structure#migrations) to `app/migrations` that sets the role assigned automatically to every new user. The migration runs on your next deploy. |
 | Create a superadmin user now? | **No** | Deploys your project to the environment you pick, then creates a user with the `superadmin` role there. You do not need one for this tutorial, but you can use this option in your own projects. The installer only asks this question if you have added at least one environment with `pos-cli env add`. |
@@ -97,7 +97,7 @@ pos-cli sync staging
 
 At this point, your instance includes all the endpoints you need: sign in, registration, password reset, two-factor authentication, OAuth handlers, and more. You will link to these pages from your application's navigation later in the tutorial.
 
-{% include 'alert/tutorial', content: 'Want to know what the installer does under the hood, or prefer to set everything up by hand? Follow the manual steps in the <a href="https://github.com/Platform-OS/pos-modules/tree/master/pos-module-user#setup" target="_blank">Setup section of the User Module README</a>.' %}
+{% include 'alert/tutorial', content: 'Want to know what the installer does under the hood, or prefer to set everything up by hand? Follow the manual steps in the <a href="/developer-guide/modules/platformos-modules/user#setup">Setup section of the User Module documentation</a>.' %}
 
 ## Step 6: Review the layout
 
@@ -149,7 +149,7 @@ To apply the User Module's form styles as well, add the following line right aft
 
 You will add navigation and other UI elements to this layout as you progress through the tutorial.
 
-{% include 'alert/tutorial', content: 'For advanced configuration and customization options, refer to the <a href="https://github.com/Platform-OS/pos-modules/tree/master/pos-module-common-styling">Common Styling documentation</a>, or visit the built-in <code>/style-guide</code> page on your instance to explore all available components.' %}
+{% include 'alert/tutorial', content: 'For advanced configuration and customization options, refer to the <a href="/developer-guide/modules/platformos-modules/common-styling">Common Styling documentation</a>, or visit the built-in <code>/style-guide</code> page on your instance to explore all available components.' %}
 
 ## Step 7: Create the Homepage
 

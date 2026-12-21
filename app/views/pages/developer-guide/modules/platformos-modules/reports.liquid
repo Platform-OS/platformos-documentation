@@ -1,0 +1,281 @@
+---
+converter: markdown
+metadata:
+  title: Reports Module
+  description: The reports module generates reports, such as CSV exports, asynchronously in the background and stores them as private documents that admin users can download.
+  toc: true
+---
+
+The **reports module** (`pos-module-reports`) lets you add admin reports to your application. Reports are generated in the background, so even large exports don't slow down or time out web requests. When a report is ready, it is stored as a private document, and the user can download it.
+
+You decide what goes into a report: the module runs a command you provide and stores its output (for example, CSV content) as the report file. The module keeps track of the report status and publishes an event when the report is complete.
+
+## Overview
+
+* Stores report requests in the `modules/reports/report` table, with the operation type, the model being exported, the requesting user and the command that produces the content.
+* Generates the report content in a background job by running your command.
+* Stores the generated file as a private upload in the `modules/reports/document` table.
+* Tracks the report status (`pending`, `started`, `done`, `error`) with [core module status handling](/developer-guide/modules/platformos-modules/core#status-handling).
+* Publishes the `report_completed` [event](/developer-guide/modules/platformos-modules/core#events) when the report is ready, so you can, for example, notify the user.
+
+## Installation
+
+```bash
+pos-cli modules install reports
+```
+
+The reports module depends on:
+
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+
+The installation command creates or updates the `pos-module.json` file in your project root, which tracks the modules your project uses.
+
+## How report generation works
+
+1. Your application creates a report record with the `modules/reports/commands/reports/create` command.
+2. Your application creates the `pending` status for the report and publishes the `report_requested` event.
+3. The module consumer for `report_requested` sets the report status to `started`, runs the command stored in the report `retrieve_all_command` property, and saves its output as a document.
+4. If the document is saved, the report status is set to `done`, and the `report_completed` event is published. If saving fails, the status is set to `error`.
+5. Each status change is copied to the report `c__status` property, so you can display it in your report list.
+
+The generated file is named after the report `file_name` property, or `export.csv` if it is not set, and is stored with the `text/csv; charset=UTF-8` content type.
+
+## Usage
+
+The following example adds a CSV export of user profiles to an admin area. It uses the [user module](/developer-guide/modules/platformos-modules/user) for profiles.
+
+{% include 'alert/warning', content: 'Reports usually contain sensitive data. Enforce authentication and permission checks on all admin pages related to reports.' %}
+
+### Writing the export command
+
+The export command produces the report content. The module calls it with `function` and stores the returned value as the report file, so it must return the full content as a string.
+
+`app/lib/commands/profiles/export_all.liquid`:
+
+{% raw %}
+```liquid
+{% assign rows = [] %}
+
+{% assign header_row = "id,created_at,user_id,uuid,name,first_name,last_name,email" | split: ',' %}
+
+{%- assign rows << header_row -%}
+
+{%- graphql profiles = 'modules/user/profiles/search', page: 1, limit: 100 -%}
+{%- assign total_pages = profiles.records.total_pages -%}
+{%- for i in (1..total_pages) -%}
+  {%- if i > 1 -%}
+    {%- graphql profiles = 'modules/user/profiles/search', page: i, limit: 100 -%}
+  {%- endif -%}
+  {%- for profile in profiles.records.results -%}
+    {%- assign row = [] -%}
+    {%- assign row << profile.id -%}
+    {%- assign row << profile.created_at -%}
+    {%- assign row << profile.user_id -%}
+    {%- assign row << profile.uuid -%}
+    {%- assign row << profile.name -%}
+    {%- assign row << profile.first_name -%}
+    {%- assign row << profile.last_name -%}
+    {%- assign row << profile.email -%}
+    {%- assign rows << row -%}
+  {%- endfor -%}
+{%- endfor -%}
+
+{% assign csv_export = rows | to_csv %}
+
+{%- return csv_export -%}
+```
+{% endraw %}
+
+### Requesting a report
+
+Create a page that the export form submits to. It creates the report record, sets its status to `pending`, and publishes the `report_requested` event.
+
+`app/views/pages/admin/reports/profiles.liquid`:
+
+{% raw %}
+```liquid
+---
+slug: admin/reports/profiles
+method: post
+---
+{% function profile = 'modules/user/queries/profiles/find', user_id: context.current_user.id, id: null, uuid: null, first_name: null, last_name: null %}
+
+{% liquid
+  assign operation_uuid = '' | uuid
+  assign object = { "uuid": operation_uuid, "creator_id": profile.id, "user_id": profile.user_id, "operation_type": "export_profiles", "operation_model": "profile", "options": {}, "retrieve_all_command": "commands/profiles/export_all" }
+  function object = 'modules/reports/commands/reports/create', object: object
+
+  if object.valid
+    function res = 'modules/core/commands/statuses/create', name: 'modules/reports/statuses.report.pending', reference_id: object.id, requester_id: 'report', payload: null, delay: null, max_attempts: null, reference_schema: null, timestamp: null
+
+    assign object_payload = { "actor_id": profile.id, "object_id": object.id, "app_host": context.location.host }
+    function _ = 'modules/core/commands/events/publish', type: 'report_requested', object: object_payload, delay: null, max_attempts: null
+  endif
+%}
+
+{% redirect_to '/admin/reports/list?type=profile' %}
+```
+{% endraw %}
+
+The `modules/reports/commands/reports/create` command accepts the following fields in `object`:
+
+| Field | Required | Description |
+|---|---|---|
+| `uuid` | Yes | A unique identifier of the report. Documents are linked to the report by this value. |
+| `operation_type` | Yes | The type of operation, for example `export_profiles`. |
+| `operation_model` | Yes | The model the report is about, for example `profile`. Use it to filter reports. |
+| `user_id` | Yes | The ID of the user who owns the report. |
+| `creator_id` | Yes | The ID of the profile that requested the report. |
+| `retrieve_all_command` | Yes | The path of the command that returns the report content, as used with `function`. |
+| `options` | No | Additional options, stored as JSON. |
+
+The `report_requested` event requires `actor_id`, `object_id` (the report ID) and `app_host`.
+
+{% include 'alert/note', content: 'Use status names starting with `modules/reports/statuses.report.` (for example `modules/reports/statuses.report.pending`). The module only copies statuses with this prefix to the report.' %}
+
+### Listing reports
+
+Use the `modules/reports/reports/search` GraphQL query to list reports. It returns the newest reports first and accepts the following arguments: `id`, `limit` (default: `20`), `page`, `operation_types`, `operation_models`, `uuid`, `user_id` and `include_documents`.
+
+`app/views/pages/admin/reports/list.liquid`:
+
+{% raw %}
+```liquid
+---
+slug: admin/reports/list
+---
+{% if context.params.type == blank %}
+  {% redirect_to '/admin/reports/list?type=profile' %}
+{% endif %}
+
+{% assign page = context.params.page | default: 1 | plus: 0 %}
+{% assign operation_models = [] %}
+{% assign operation_models << context.params.type %}
+{% graphql operations = 'modules/reports/reports/search', limit: 10, page: page, operation_models: operation_models %}
+
+{% render 'admin/reports/list', operations: operations, type: context.params.type %}
+```
+{% endraw %}
+
+The partial renders the export form and a table of reports. For reports with the `done` status, it shows a download button.
+
+`app/views/partials/admin/reports/list.liquid`:
+
+{% raw %}
+```liquid
+<form action="/admin/reports/profiles" method="post">
+  <input type="hidden" name="authenticity_token" value="{{ context.authenticity_token }}">
+  <button type="submit">Export profiles as CSV</button>
+</form>
+
+<h1>Displaying exports for: {{ type }}</h1>
+
+{% if operations.reports.results.size > 0 %}
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Type</th>
+        <th>Model</th>
+        <th>Status</th>
+        <th>Created at</th>
+        <th>Document</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for operation in operations.reports.results %}
+        <tr>
+          <td>{{ operation.id }}</td>
+          <td>{{ operation.operation_type }}</td>
+          <td>{{ operation.operation_model }}</td>
+          <td>{{ operation.status }}</td>
+          <td>{{ operation.created_at }}</td>
+          <td>
+            {% if operation.status == 'done' %}
+              <form action="/admin/reports/download/{{ operation.id }}" method="post">
+                <input type="hidden" name="authenticity_token" value="{{ context.authenticity_token }}">
+                <button type="submit">Download</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% assign current_page = operations.reports.current_page | plus: 0 %}
+  {% if operations.reports.has_previous_page %}
+    <a href="/admin/reports/list?page={{ current_page | minus: 1 }}&type={{ type }}">Previous page</a>
+  {% endif %}
+  {% if operations.reports.has_next_page %}
+    <a href="/admin/reports/list?page={{ current_page | plus: 1 }}&type={{ type }}">Next page</a>
+  {% endif %}
+{% else %}
+  <p>No reports found. Export a CSV first.</p>
+{% endif %}
+```
+{% endraw %}
+
+### Downloading a report
+
+Report files are stored as private uploads. The download page loads the report with its documents and redirects to a temporary URL of the file, which expires after 5 minutes.
+
+`app/views/pages/admin/reports/download.liquid`:
+
+{% raw %}
+```liquid
+---
+layout: ''
+slug: admin/reports/download/:report_id
+method: post
+---
+{% liquid
+  assign report_id = context.params.report_id
+  graphql report = 'modules/reports/reports/search', id: report_id, include_documents: true
+  assign document_url = report.reports.results.first.documents.first.file.url
+%}
+
+{% if document_url %}
+  {% redirect_to document_url %}
+{% else %}
+  {% redirect_to '/404' %}
+{% endif %}
+```
+{% endraw %}
+
+### Reacting to a completed report
+
+When a report is ready, the module publishes the `report_completed` event with `creator_id`, `user_id`, `object_id` (the report ID), `document_id` and `app_host`. To act on it, for example to email the user, create a [consumer](/developer-guide/modules/platformos-modules/core#handling-events) in `app/lib/consumers/report_completed/`:
+
+{% raw %}
+```liquid
+{% liquid
+  log event, type: 'report completed'
+%}
+```
+{% endraw %}
+
+## Statuses
+
+The report status is stored in the `c__status` property and returned as `status` by the search query. The module uses the following statuses, with translations defined in `modules/reports/public/translations/en/statuses.yml`:
+
+| Status | Set by | Meaning |
+|---|---|---|
+| `pending` | Your application | The report was requested. |
+| `started` | The module | The report is being generated. |
+| `done` | The module | The report file is ready to download. |
+| `error` | The module | The report file could not be saved. |
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-reports).
+
+## Related topics
+
+* [platformOS Modules](/developer-guide/modules/platformos-modules)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Background Jobs](/developer-guide/background-jobs/background-jobs)
+* [Data export](/developer-guide/data-import-export/export)
+* [User uploads](/developer-guide/user-uploads/user-uploads)

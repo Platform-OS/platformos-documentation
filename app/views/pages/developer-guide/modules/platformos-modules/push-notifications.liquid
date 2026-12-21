@@ -1,0 +1,356 @@
+---
+converter: markdown
+metadata:
+  title: Push Notifications Module
+  description: Web Push notifications for platformOS applications, sent directly to the browser push services with VAPID authentication and payload encryption implemented in Liquid.
+  toc: true
+---
+
+The Push Notifications module adds [Web Push](https://developer.mozilla.org/en-US/docs/Web/API/Push_API) notifications to your platformOS application. Users subscribe a browser with one button, and your code sends them notifications that are shown even when your site isn't open.
+
+The module talks to the browser push services directly, with no third-party service in between. It implements the [Web Push protocol (RFC 8030)](https://www.rfc-editor.org/rfc/rfc8030) with [VAPID authentication (RFC 8292)](https://www.rfc-editor.org/rfc/rfc8292) and payload encryption ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291) and [RFC 8188](https://www.rfc-editor.org/rfc/rfc8188)), entirely in Liquid.
+
+## Overview
+
+* A subscribe button and a list of the user's subscribed browsers
+* Commands to send a notification to users or to a single subscription
+* Events for subscriptions and for delivered or refused notifications
+* Automatic removal of expired subscriptions and support for subscription rotation
+* An allowlist of known push services
+* A test page on staging and development environments
+
+## Installation
+
+The Push Notifications module is available on the [Partner Portal Modules Marketplace](https://partners.platformos.com/marketplace).
+
+### Prerequisites
+
+* [pos-cli](https://github.com/Platform-OS/pos-cli) installed.
+* `openssl` and `npx` (Node.js), to generate the keys.
+* Optionally, [platformOS Check](/developer-guide/platformos-check/platformos-check), a linter and language server that works with any IDE supporting the Language Server Protocol. The module is fully compatible with it.
+
+### Installation steps
+
+1. Navigate to your project directory.
+2. Run the installation command:
+
+   ```bash
+   pos-cli modules install push_notifications
+   ```
+
+   This command installs the module with its dependencies and adds it to the `pos-module.json` file that tracks the modules your project uses.
+
+### Dependencies
+
+* [Core module](/developer-guide/modules/platformos-modules/core), for commands and [events](/developer-guide/modules/platformos-modules/core#events)
+* [User module](/developer-guide/modules/platformos-modules/user), because subscriptions belong to users
+* [Common Styling module](/developer-guide/modules/platformos-modules/common-styling), for the styles of the button and the subscriptions list
+
+## Setup
+
+If you haven't done it already, set up the User module by following its [setup instructions](/developer-guide/modules/platformos-modules/user#setup). A user has to be signed in to subscribe.
+
+### Quick start with the install generator
+
+The fastest way to set up the module is the bundled generator:
+
+```bash
+pos-cli generate run modules/push_notifications/generators/install
+```
+
+It asks whether to add the `init` partial to your layouts (or creates `app/views/layouts/application.liquid` when you have none), and whether to generate the keys and store them as constants on an environment, and does it for you if you agree. Run it again for every other environment that needs the keys, answering "no" to the layouts question.
+
+You still have to [add the subscribe button](#add-the-subscribe-button-and-the-subscriptions-list) and [serve the service worker](#serve-the-service-worker-from-the-root-of-your-domain) yourself. The manual steps are described below.
+
+### Generate the keys and store them as constants
+
+The module needs five constants on every environment, including local and staging ones. No migration sets them for you, and sending fails with a `configuration` error while any of them is missing.
+
+| Constant | Description |
+|---|---|
+| `modules/push_notifications/VAPID_PUBLIC_KEY` | Identifies your application to the push services. The browser subscribes with it |
+| `modules/push_notifications/VAPID_PRIVATE_KEY` | Signs every request sent to a push service |
+| `modules/push_notifications/VAPID_SUBJECT` | Your contact details for the push services, a `mailto:` or `https:` URL |
+| `modules/push_notifications/PUSH_SENDER_PRIVATE_KEY_PEM` | Encrypts the notifications (PEM) |
+| `modules/push_notifications/PUSH_SENDER_PUBLIC_KEY` | The public key of the sender key, base64url-encoded |
+
+To generate and store them, run the following, replacing `<env>` with the name of your environment:
+
+```bash
+VAPID_KEYS=$(npx web-push generate-vapid-keys)
+VAPID_PUBLIC=$(echo "$VAPID_KEYS" | grep -A1 "Public Key:" | tail -1)
+VAPID_PRIVATE=$(echo "$VAPID_KEYS" | grep -A1 "Private Key:" | tail -1)
+
+pos-cli constants set <env> --name "modules/push_notifications/VAPID_PUBLIC_KEY" --value "$VAPID_PUBLIC"
+pos-cli constants set <env> --name "modules/push_notifications/VAPID_PRIVATE_KEY" --value "$VAPID_PRIVATE"
+pos-cli constants set <env> --name "modules/push_notifications/VAPID_SUBJECT" --value "mailto:admin@yoursite.com"
+
+openssl ecparam -name prime256v1 -genkey -noout -out sender_private.pem
+pos-cli constants set <env> --name "modules/push_notifications/PUSH_SENDER_PRIVATE_KEY_PEM" --value "$(cat sender_private.pem)"
+
+PUSH_SENDER_PUBLIC=$(openssl ec -in sender_private.pem -pubout -conv_form uncompressed -outform DER | tail -c 65 | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
+pos-cli constants set <env> --name "modules/push_notifications/PUSH_SENDER_PUBLIC_KEY" --value "$PUSH_SENDER_PUBLIC"
+
+rm sender_private.pem
+```
+
+Keep the private keys secret, like any other credentials.
+
+{% include 'alert/warning', content: 'Do not change the VAPID keys once users have subscribed. Their subscriptions were made with the old public key, and the push services refuse notifications signed with a different one, so users would have to subscribe again.' %}
+
+{% include 'alert/note', content: 'RFC 8291 recommends a new sender key for every message, so that a leaked key cannot decrypt the messages sent before. Liquid cannot generate keys, so every message is encrypted with the same sender key (PUSH_SENDER_PRIVATE_KEY_PEM). Notifications are encrypted and delivered correctly, but if this key leaked, every notification sent with it could be decrypted by anyone who recorded them. Treat it as carefully as the VAPID private key.' %}
+
+### Add the init partial to your layout
+
+Render the `init` partial in the `<head>` of your layout, after the `init` partial of the [Common Styling module](/developer-guide/modules/platformos-modules/common-styling). The module's scripts use it, and it provides the CSRF token the subscribe requests are sent with:
+
+{% raw %}
+```liquid
+<head>
+  ...
+  {% render 'modules/common-styling/init' %}
+  {% render 'modules/push_notifications/init' %}
+</head>
+```
+{% endraw %}
+
+The partial adds the module's CSS and a small script. The JavaScript itself, `pos-push.js`, is only loaded on pages that show the subscribe button or the subscriptions list.
+
+The `init` partial accepts these optional parameters:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `service_worker_path` | `/sw.js` | Where the service worker is served from, see [Serve the service worker](#serve-the-service-worker-from-the-root-of-your-domain) |
+| `subscribe_url` | `/push_notifications/subscriptions` | Lists (`GET`) and creates (`POST`) the current user's subscriptions |
+| `destroy_url` | `/push_notifications/subscriptions/destroy` | Deletes a subscription |
+| `rotate_url` | `/push_notifications/subscriptions/rotate` | Called by the service worker when the browser replaces a subscription, see [Expiry and rotation](#expiry-and-rotation) |
+| `vapid_public_key` | The `VAPID_PUBLIC_KEY` constant | The VAPID public key the browser subscribes with |
+
+### Add the subscribe button and the subscriptions list
+
+The module doesn't provide a page for this, so you can put it where it fits your application, for example on a settings page. Use these two partials:
+
+{% raw %}
+```liquid
+{% liquid
+  function subscriptions = 'modules/push_notifications/queries/subscriptions/search',
+    user_id: context.current_user.id,
+    active: true,
+    limit: 100,
+    page: 1
+%}
+
+{% render 'modules/push_notifications/toggle' %}
+{% render 'modules/push_notifications/subscriptions/index', subscriptions: subscriptions.results %}
+```
+{% endraw %}
+
+* **toggle** is a "Turn notifications on" or "Turn notifications off" button. It finds out whether the current browser is subscribed by comparing the browser's own push subscription with the user's subscriptions on the server. The notification permission alone can't tell, as it stays granted after the subscription is deleted. When the browser can't use push at all, the button stays hidden. On iOS, and in Safari versions that only allow push for apps added to the Dock, it shows instructions to install the site as an app instead.
+* **subscriptions/index** lists the user's subscriptions, with the browser, the date and a delete button, and marks the subscription of the current browser with "This browser". The endpoints of the subscriptions are never shown.
+
+Both use the classes of the Common Styling module (`pos-button`, `pos-table`, `pos-tag`), so they need no styling of your own.
+
+### Serve the service worker from the root of your domain
+
+Notifications are shown by a [service worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API). A service worker only controls the pages under the path it is served from, so it has to be served from the root of your domain. platformOS serves `sw.js`, `sw-<number>.js` (for example `sw-2.js`) and `serviceworker.js` at the root when they are placed directly in your `app/assets/` directory, not in a subdirectory. Other names are not served at the root.
+
+Copy the module's service worker to your assets:
+
+```bash
+cp modules/push_notifications/public/assets/sw.js app/assets/sw.js
+```
+
+It's then served at `/sw.js`, the default `service_worker_path`. If you name it differently, pass its path to the `init` partial as a plain path. Don't use the `asset_url` or `asset_path` filters, which return its `/assets/...` address:
+
+{% raw %}
+```liquid
+{% render 'modules/push_notifications/init', service_worker_path: '/sw-2.js' %}
+```
+{% endraw %}
+
+If your application already has a service worker, add the `push`, `notificationclick` and `pushsubscriptionchange` listeners from the module's `sw.js` to it instead, as a page can only have one.
+
+Copy the file again whenever you update the module, to get its changes.
+
+### Managing module files
+
+By default, module files are never deleted on deploy, so that you can overwrite some of them even without access to all of them. As this module is fully public, we recommend allowing its files to be deleted on deployment. Add the module and its dependencies to `modules_that_allow_delete_on_deploy` in your [app/config.yml](/developer-guide/platformos-workflow/directory-structure/config):
+
+```yaml
+modules_that_allow_delete_on_deploy:
+  - core
+  - common-styling
+  - user
+  - push_notifications
+```
+
+## Sending notifications
+
+### To users
+
+Use the `broadcast` command to send a notification to every browser the given users subscribed:
+
+{% raw %}
+```liquid
+{% liquid
+  assign payload = { "title": "New message", "body": "Anna sent you a message", "url": "/inbox" }
+  function result = 'modules/push_notifications/commands/notifications/broadcast',
+    user_ids: [recipient.id],
+    payload: payload,
+    ttl: null,
+    urgency: null
+%}
+```
+{% endraw %}
+
+It returns the number of subscriptions the notification was queued for, for example `{ "queued": 2 }`. Each notification is sent by the `send` command in a [background job](/developer-guide/background-jobs/background-jobs), so the result doesn't tell whether they were delivered. Listen to the [events](#events) for that. You can pass any number of users.
+
+### To one subscription
+
+The `send` command sends a notification right away to one subscription and returns the result:
+
+{% raw %}
+```liquid
+{% liquid
+  function result = 'modules/push_notifications/commands/notifications/send',
+    subscription_id: subscription.id,
+    payload: payload,
+    ttl: 3600,
+    urgency: 'high'
+%}
+```
+{% endraw %}
+
+`result.valid` is `true` when the push service accepted the notification. Otherwise, `result.errors` and `result.status_code` (the push service's response status, `0` when it couldn't be reached) tell you why. If you have already loaded the subscription, pass it as `subscription` too, to save a query.
+
+### Parameters
+
+| Parameter | Description |
+|---|---|
+| `payload` | The notification: `title`, `body`, `url` (opened when the notification is clicked, `/` by default), `icon` and `badge` (image URLs), and `tag` (a notification replaces the one shown with the same tag; `push-notification` by default, so a new notification replaces the previous one) |
+| `ttl` | How long, in seconds, the push service keeps the notification while the browser is offline. `86400` (one day) by default |
+| `urgency` | `very-low`, `low`, `normal` (default) or `high`. A hint to the push service, which may delay less urgent notifications to save battery |
+
+The payload is encrypted, so only the browser can read it. Push services limit its size to about 4 KB, so keep it short and link to the content with `url`.
+
+### Testing on staging and development
+
+On `staging` and `development` environments, the module adds a page at `/_push_notifications` where a signed-in user can send a notification to their own subscriptions. The page isn't available on other environments.
+
+## Events
+
+The module publishes these [Core module events](/developer-guide/modules/platformos-modules/core#events). Add a consumer to react to them, for example `app/lib/consumers/push_notification_failed/log_failure.liquid`:
+
+| Event | Published when | Payload |
+|---|---|---|
+| `push_subscription_created` | A user subscribed a browser | `subscription_id`, `user_id`, `endpoint`, `browser` |
+| `push_subscription_deleted` | A subscription was deleted, by the user or because it expired | `subscription_id`, `user_id` |
+| `push_subscription_expired` | The push service answered that the subscription no longer exists (`404` or `410`), so it was deleted | `subscription_id`, `user_id` |
+| `push_subscription_rotated` | The browser replaced a subscription and the stored one was updated | `subscription_id`, `user_id`, `endpoint`, `browser` |
+| `push_notification_sent` | The push service accepted a notification | `subscription_id`, `user_id` |
+| `push_notification_failed` | The push service refused a notification | `subscription_id`, `user_id`, `status_code` |
+
+A notification refused because of the push service's rate limit (`429`), or one that couldn't reach the push service at all, publishes no event: only the result of `send` contains the error. Notifications are not sent again automatically.
+
+## Subscriptions
+
+A subscription is stored for each user and browser in the `modules/push_notifications/subscription` table. It contains the push service `endpoint`, the browser keys (`p256dh` and `auth`), the `browser` (detected from the push service: Chrome, Firefox, Safari, Edge or Unknown) and the `user_id`.
+
+| Command or query | Description |
+|---|---|
+| `modules/push_notifications/commands/subscriptions/create` | Takes `user_id`, `endpoint`, `p256dh` and `auth`. If the user already has a subscription with the same endpoint, it returns that one instead of creating another. When two users sign in to the same browser in turn, each gets their own subscription, and both receive their notifications in that browser |
+| `modules/push_notifications/commands/subscriptions/delete` | Takes `id` or `endpoint` |
+| `modules/push_notifications/queries/subscriptions/search` | Takes `user_id` or `user_ids`, `active`, `limit` (20 by default) and `page`. Returns `results`, `total_entries` and `total_pages` |
+| `modules/push_notifications/queries/subscriptions/find` | Takes `id`, or `endpoint` with an optional `user_id` |
+
+To delete a user's subscriptions, for example when their account is deleted, search for them and delete each one.
+
+### Allowed push services
+
+The server sends notifications to the subscription's endpoint. To prevent it from sending requests to any address a user stores, only the endpoints of known push services are accepted (`https`, with no port):
+
+* `fcm.googleapis.com` and `android.googleapis.com` (Chrome, Edge on Android and other Chromium browsers)
+* `*.push.services.mozilla.com` (Firefox)
+* `*.push.apple.com` (Safari)
+* `*.notify.windows.com` (Edge on Windows)
+
+Any other endpoint is refused when subscribing, and no notification is sent to it. To allow another push service, [overwrite](/developer-guide/modules/modules#overwriting-a-module-file) `modules/push_notifications/public/lib/helpers/endpoint_allowed.liquid`. It receives the `endpoint` and returns `true` or `false`. Your copy replaces the whole list, so start from the module's file and add your host to it.
+
+### Expiry and rotation
+
+Subscriptions that no longer work are removed in two ways:
+
+* When a push service answers that a subscription doesn't exist any more (`404` or `410`), the subscription is deleted and `push_subscription_expired` is published.
+* When the browser replaces a subscription by itself (the [pushsubscriptionchange](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerGlobalScope/pushsubscriptionchange_event) event, which can happen even when the site isn't open), the service worker sends the new subscription to `POST /push_notifications/subscriptions/rotate`. This updates the stored subscription and publishes `push_subscription_rotated`. As no page may be open to provide a CSRF token, this request is authorized with the old subscription's endpoint and keys, which only that browser knows.
+
+## Endpoints
+
+The module provides the following [resourceful routes](/developer-guide/modules/platformos-modules#resourceful-route-naming-convention), used by its JavaScript:
+
+| HTTP method | Slug | Page file path | Description |
+|---|---|---|---|
+| GET | `/push_notifications/subscriptions` | `modules/push_notifications/public/views/pages/push_notifications/subscriptions/index.liquid` | The current user's subscriptions as JSON (`[{ "id", "endpoint" }]`) |
+| POST | `/push_notifications/subscriptions` | `modules/push_notifications/public/views/pages/push_notifications/subscriptions/create.liquid` | Stores a subscription for the current user (`subscription[endpoint]`, `subscription[keys][p256dh]`, `subscription[keys][auth]`). Returns `{ "ok": true, "id" }`, or `422` with `errors` |
+| POST | `/push_notifications/subscriptions/destroy` | `modules/push_notifications/public/views/pages/push_notifications/subscriptions/destroy.liquid` | Deletes one of the current user's subscriptions (`id`) and redirects to `return_to` |
+| POST | `/push_notifications/subscriptions/rotate` | `modules/push_notifications/public/views/pages/push_notifications/subscriptions/rotate.liquid` | Replaces a subscription. Called by the service worker |
+| GET, POST | `/_push_notifications` | `modules/push_notifications/public/views/pages/_push_notifications/` | Test page, available on `staging` and `development` only |
+
+## JavaScript
+
+Your own scripts can use the module once it's loaded. As they may run before `pos-push.js` is loaded, wait for the `pos.modules.push.ready` promise, which the `init` partial creates right away:
+
+```js
+const push = await pos.modules.push.ready;
+
+if(push && !push.settings.error){
+  push.settings.subscription.id;         // the ID of this browser's subscription, or null
+  push.settings.requiresInstallForPush;  // the browser needs the site installed as an app to use push
+
+  await push.subscribe();                // asks for permission and subscribes this browser
+  await push.unsubscribe(id);            // deletes the subscription
+}
+```
+
+The promise resolves with:
+
+* the module, once it has found out whether the browser is subscribed,
+* the module with `settings.error` set, when push can't be used in the browser (for example, the service worker couldn't be registered),
+* `null` on pages without the button or the list, or when `pos-push.js` couldn't be loaded.
+
+Anything you add to `pos.modules.push` before `pos-push.js` is loaded is kept. The module also dispatches these events on `document`:
+
+| Event | `event.detail` |
+|---|---|
+| `pos-push-initialized` | The module's settings. Prefer the `ready` promise, as a listener added later misses this event |
+| `pos-push-subscribed` | `id`, `subscription` (`{ "ok", "id" }`) |
+| `pos-push-unsubscribed` | `id`, `subscription` (`{ "id" }`) |
+
+## Example application
+
+To get a better understanding of the module, create a [new Instance](https://partners.platformos.com/instances/new) and deploy the module repository to it as an application. When you install the module with `pos-cli modules install push_notifications`, only the contents of `modules/push_notifications` are added to your project. The `app` directory of the repository is an example of how to use the module:
+
+* `app/views/layouts/application.liquid` renders the `init` partial, with the service worker from `app/assets/sw.js`.
+* `app/views/pages/settings.liquid` shows the subscribe button and the list of subscriptions.
+* `app/views/pages/index.liquid` and `app/views/pages/push_notifications/demo.liquid` contain a form that sends a notification to selected users with `broadcast`.
+
+To try it, deploy it, [set the constants](#generate-the-keys-and-store-them-as-constants), register at `/users/new`, turn notifications on at `/settings`, and send yourself a notification from `/`.
+
+## Customizing
+
+* **Texts**: overwrite `modules/push_notifications/public/translations/en.yml`, or add a [translation](/developer-guide/translations/translations) file for your language.
+* **Looks**: the button and the list use the CSS variables of the [Common Styling module](/developer-guide/modules/platformos-modules/common-styling#customizing-css). The states of the toggle are classes on `.pos-push-toggle`: `pos-push-toggle-active` (ready), `pos-push-subscribed`, `pos-push-blocked` (the user blocked notifications), `pos-push-requires-install` and `pos-push-unavailable`.
+* **The notification**: change your copy of `sw.js`, for example to add actions or default icons.
+* Any other file can be changed by [overwriting a module file](/developer-guide/modules/modules#overwriting-a-module-file).
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-push-notifications).
+
+## Related topics
+
+* [Chat Module](/developer-guide/modules/platformos-modules/chat)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Common Styling Module](/developer-guide/modules/platformos-modules/common-styling)
+* [Background jobs](/developer-guide/background-jobs/background-jobs)
+* [Overwriting a module file](/developer-guide/modules/modules#overwriting-a-module-file)

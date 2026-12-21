@@ -1,0 +1,420 @@
+---
+converter: markdown
+metadata:
+  title: Common Styling Module
+  description: A reusable design system for platformOS with CSS variables, light and dark themes, ready-made partials and a built-in style guide page.
+  toc: true
+---
+
+The Common Styling module provides a reusable design system for platformOS. It makes your application look good out of the box and gives you simple tools to customize it.
+
+The module ships the CSS and JavaScript that other [platformOS modules](/developer-guide/modules/platformos-modules), such as the [User](/developer-guide/modules/platformos-modules/user) and [Chat](/developer-guide/modules/platformos-modules/chat) modules, are built with. You can also use it directly in your own projects, so that your application and the modules it uses share one consistent, documented look that you can customize in one place.
+
+## Overview
+
+* Customizable through CSS variables defined in `pos-config.css`
+* A built-in `/style-guide` page to preview components and check the available variables
+* Shared CSS and JavaScript utilities for platformOS modules and projects
+* Base styles for forms, buttons, typography, tables, cards and other common components
+* Scoped with `pos-` prefixes and CSS layers to avoid conflicts with your own code
+* Light and dark themes, switched automatically or manually
+* Responsive styles by default
+
+## Installation
+
+The Common Styling module is available on the [Partner Portal Modules Marketplace](https://partners.platformos.com/marketplace/pos_modules/154).
+
+### Prerequisites
+
+* [pos-cli](https://github.com/Platform-OS/pos-cli) installed.
+* Optionally, [platformOS Check](/developer-guide/platformos-check/platformos-check), a linter and language server that works with any IDE supporting the Language Server Protocol. The module is fully compatible with it.
+
+### Installation steps
+
+1. Navigate to your project directory.
+2. Run the installation command:
+
+   ```bash
+   pos-cli modules install common-styling
+   ```
+
+   This command installs the module and updates or creates the `pos-module.json` file that tracks the modules your project uses.
+
+3. Deploy your application, then visit `/style-guide` on your Instance to preview the components (see [Style guide](#style-guide)).
+
+The module has no dependencies on other modules.
+
+## Setup
+
+1. Include the `init` partial in the `<head>` section of your [layout](/developer-guide/pages/layouts):
+
+   {% raw %}
+   ```liquid
+   {% render 'modules/common-styling/init' %}
+   ```
+   {% endraw %}
+
+   If you do not have a layout yet, use the module's style guide layout, `modules/common-styling/public/views/layouts/style-guide.liquid`, as an example of a minimal one.
+
+2. Scope the styling with the `pos-app` class. To apply it to the whole application, add the class to the `<html>` tag:
+
+   ```html
+   <html lang="en" class="pos-app">
+   ```
+
+   To apply the styles only to some parts of your application, wrap them in a container instead:
+
+   ```html
+   <div class="pos-app">
+   </div>
+   ```
+
+3. Make sure your Instance is configured to escape output instead of sanitizing it, in [app/config.yml](/developer-guide/platformos-workflow/directory-structure/config):
+
+   ```yaml
+   escape_output_instead_of_sanitize: true
+   ```
+
+4. Optionally, enable the CSS reset (`modules/common-styling/public/assets/style/pos-reset.css`). It resets the default browser styling and fixes some browser-specific issues. It is safe to use in a new application, but in an existing one it might cause unexpected changes. To enable it, pass `reset: true` to the `init` partial and use the `pos-app` class on your main content container:
+
+   {% raw %}
+   ```liquid
+   {% render 'modules/common-styling/init', reset: true %}
+   ```
+   {% endraw %}
+
+{% include 'alert/note', content: 'If you add your own CSS overrides, always load them after the Common Styling module in your layout, so that your styles take precedence over the defaults.' %}
+
+### The init partial
+
+The `init` partial loads the module's stylesheets, creates the global `window.pos` JavaScript namespace (see [JavaScript namespace](#javascript-namespace)) and loads the JavaScript components only on pages that use them. It accepts these parameters:
+
+| Parameter | Description |
+|---|---|
+| `reset` | Whether to include the CSS reset stylesheet |
+| `timezone` | Optional. The timezone dates are shown in, for example the current user's. Either an IANA name (`Europe/Warsaw`) or a platformOS one (`Warsaw`). Defaults to the visitor's own timezone |
+
+## Style guide
+
+The module ships a style guide: a page that shows every component, with examples and the code to copy, together with the complete list of CSS variables you can override. Use it as your main reference when building with the module or customizing it.
+
+To view it, deploy your application with the module installed and open `/style-guide` on your Instance. The page is served by `modules/common-styling/public/views/pages/style-guide.liquid` and has a navigation that links to these sections:
+
+* Initialization
+* Colors
+* Gradients and shadows
+* Icons
+* Spacings
+* Fonts
+* Headings
+* Text styles
+* Dates and times
+* Links
+* Buttons
+* Forms
+* Boxes
+* Tables
+* Toasts
+* Tags and badges
+* Navigation
+* File upload
+
+Each section is a partial in `modules/common-styling/public/views/partials/style-guide/`, for example `style-guide/buttons.liquid`. Every code example has a button that copies it to the clipboard.
+
+The page uses its own layout, `modules/common-styling/public/views/layouts/style-guide.liquid`. It is a minimal, complete layout: it sets the `pos-app` class on the `<html>` tag, renders the `init` partial with the CSS reset enabled, and renders the toasts partial at the bottom of the `<body>`. Use it as a starting point for your own layout.
+
+The style guide is responsive. To check how components look on smaller screens, use the responsive design mode of your browser developer tools.
+
+## Customizing CSS
+
+You configure the look of the components by overriding the CSS variables defined in `pos-config.css`. Instead of editing the module, override only the variables you need in your own stylesheet. Use the [style guide](#style-guide) to find the available variables and component classes.
+
+### Create a custom stylesheet
+
+Add a CSS file to your project, for example `app/assets/variables.css`.
+
+### Load it after the module
+
+In your layout, include your stylesheet below the `init` partial, so that your overrides take precedence:
+
+{% raw %}
+```liquid
+{% render 'modules/common-styling/init' %}
+<link rel="stylesheet" href="{{ 'variables.css' | asset_url }}">
+```
+{% endraw %}
+
+### Override variables
+
+Copy only the variables you want to change from `pos-config.css` into your stylesheet and redefine them under `:root`, so they apply to the whole application. For example, to give primary buttons a green color:
+
+```css
+:root {
+  --pos-color-button-primary-background: #008000;
+  --pos-color-button-primary-hover-background: #00a000;
+}
+```
+
+### Tips and best practices
+
+* Avoid hardcoding values like colors or sizes. Rely on the provided CSS variables instead.
+* Override only what you need. Don't copy the whole configuration file.
+* Use CSS functions like `calc()` or `color-mix()` when you need to adjust variables dynamically.
+* The variables map to the [platformOS Design Kit](/kits/ui/platformos-design-kit).
+* If your application supports dark mode, override both the light and the dark variables.
+
+## Dark mode
+
+The module includes two themes: a light one and a dark one.
+
+To switch the theme automatically, based on the visitor's system preference, add the `pos-theme-darkEnabled` class to the `<html>` tag:
+
+```html
+<html class="pos-app pos-theme-darkEnabled">
+```
+
+To always use the dark theme, regardless of the system settings, use the `pos-theme-dark` class:
+
+```html
+<html class="pos-app pos-theme-dark">
+```
+
+Both themes use the same set of CSS variables, with separate values for the dark theme. If you override variables, provide values for both themes when needed. For example, to override a variable only for the dark theme:
+
+```css
+:root {
+  --pos-color-dark-button-primary-background: #004d00;
+}
+```
+
+## Scoping CSS
+
+To avoid conflicts and keep the styles predictable, all CSS in the module is scoped:
+
+* **Files** are prefixed with `pos-`, for example `pos-forms.css` or `pos-button.css`. Each component has its own CSS file.
+* **Classes** are prefixed with `pos-`, for example `.pos-form` or `.pos-button`, so the module's styles don't interfere with the rest of your CSS.
+* **CSS layers**: all styles are placed in a dedicated CSS layer. This lowers their specificity, so you can override them in your own stylesheet without matching the module's selectors.
+* **Scoped containers**: some rules only apply inside a container with a specific class. For example, inputs, buttons and other form elements inside a `.pos-form` container get the design system styles.
+
+Follow the same conventions when you build your own modules on top of Common Styling, as a module can be used in many different contexts.
+
+## Components
+
+The module provides partials for common components. Their parameters are documented in each partial, and the [style guide](#style-guide) shows them in use.
+
+| Partial | Description |
+|---|---|
+| `modules/common-styling/content/alert` | An alert box with `type` (`success`, `error`, `warning` or `info`) and `content` |
+| `modules/common-styling/content/card` | A card with a `title`, `content`, `image`, `footer` and `url` |
+| `modules/common-styling/content/dialog` | A modal dialog with a `title`, `content` and `id` |
+| `modules/common-styling/forms/error_list` | A list of validation errors for a form input |
+| `modules/common-styling/forms/markdown` | A rich-text Markdown editor with optional file uploads and @mention or #hashtag search |
+| `modules/common-styling/forms/multiselect` | A multiselect input with optional filtering |
+| `modules/common-styling/forms/password` | A password input with an optional strength meter |
+| `modules/common-styling/forms/upload` | A file upload component based on [Uppy](https://uppy.io), with an optional image editor |
+| `modules/common-styling/icon` | An SVG icon from the module's icon set, for example `plus`, `pencil` or `search` |
+| `modules/common-styling/navigation/collapsible` | A collapsible navigation list |
+| `modules/common-styling/pagination` | Pagination links, based on `total_pages` |
+| `modules/common-styling/time` | A date formatted in the browser (see [Dates and times](#dates-and-times)) |
+| `modules/common-styling/toasts` | Toast notifications (see [Toast notifications](#toast-notifications)) |
+| `modules/common-styling/user/avatar` | A user avatar with an image or initials, in several sizes |
+
+For example, to render an icon:
+
+{% raw %}
+```liquid
+{% render 'modules/common-styling/icon', icon: 'plus' %}
+```
+{% endraw %}
+
+### Toast notifications
+
+Render the `toasts` partial in your application layout, preferably at the very bottom. This example shows a flash message stored in the session with the [Core module](/developer-guide/modules/platformos-modules/core):
+
+{% raw %}
+```liquid
+{% liquid
+  function flash = 'modules/core/commands/session/get', key: 'sflash'
+  if context.location.pathname != flash.from or flash.force_clear
+    function _ = 'modules/core/commands/session/clear', key: 'sflash'
+  endif
+  render 'modules/common-styling/toasts', params: flash
+%}
+```
+{% endraw %}
+
+To show a new notification from JavaScript, use:
+
+```js
+new pos.modules.toast('[severity]', '[message]');
+```
+
+### Dates and times
+
+Dates are formatted in the browser, in the visitor's timezone and in the language of the page (the `lang` attribute of the `<html>` tag, or the browser's language when it is not set), using `Intl.DateTimeFormat` and `Intl.RelativeTimeFormat`. Until the script runs, the date formatted by the server is shown.
+
+{% raw %}
+```liquid
+{% render 'modules/common-styling/time', date: message.created_at %}
+{% render 'modules/common-styling/time', date: message.created_at, format: 'relative' %}
+{% render 'modules/common-styling/time', date: message.created_at, date_style: 'short', time_style: 'none' %}
+```
+{% endraw %}
+
+| Parameter | Description |
+|---|---|
+| `date` | The date, anything `to_time` understands |
+| `format` | `full` (default) or `relative` |
+| `date_style` | Date part of the full date: `full`, `long`, `medium` (default), `short` or `none` |
+| `time_style` | Time part of the full date: `full`, `long`, `medium`, `short` (default) or `none` |
+| `class` | Additional CSS classes |
+| `timezone` | Timezone of the date formatted by the server, shown until the script runs. Pass the same one as to `init`. It has to be a valid timezone, as for the `l` filter, or the page fails to render |
+
+When users can choose their timezone, for example in their profile, pass it to `init` so dates are shown in it instead of the timezone of the visitor's computer. Both an IANA name (`Europe/Warsaw`) and a platformOS one (`Warsaw`, as listed in `context.globals.time_zones.all`) work:
+
+{% raw %}
+```liquid
+{% render 'modules/common-styling/init', timezone: current_profile.properties.timezone %}
+{% render 'modules/common-styling/time', date: message.created_at, timezone: current_profile.properties.timezone %}
+```
+{% endraw %}
+
+An unknown timezone passed to `init` is ignored, and the visitor's own is used.
+
+A relative date is shown as follows:
+
+| Age | Shown as |
+|---|---|
+| Less than a minute | now |
+| Less than an hour | 5 minutes ago |
+| Less than 24 hours | 3 hours ago |
+| 24 to 48 hours | 1 day ago |
+| 48 to 72 hours | 2 days ago |
+| Older, or in the future | The full date |
+
+Relative dates are refreshed every 30 seconds and show the full date on hover.
+
+The partial renders a `<time class="pos-time" datetime="...">` element, with the options as `data-format`, `data-date-style` and `data-time-style` attributes. Every such element is formatted, including ones added to the page later, so you can also build it yourself. To format a date in JavaScript, use:
+
+```js
+pos.modules.active.time.format(date, 'relative');
+```
+
+### Loading HTML into a container
+
+The module provides a method that loads HTML from an endpoint into a container:
+
+```js
+const { load } = await import('modules/common-styling/js/pos-load.js');
+pos.modules.load = load;
+
+await pos.modules.load({
+  endpoint: [string],
+  target: [string],
+  method: [string],
+  trigger: [dom node],
+  triggerType: [string]
+});
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `endpoint` | string | URL of the endpoint that returns the HTML |
+| `target` | string | Selector of the container the HTML is placed in |
+| `method` | string | `replace` replaces the content of the container, `append` adds the HTML after its last node |
+| `trigger` | DOM node | The element that triggers loading |
+| `triggerType` | string | `click` or `hover` |
+
+Instead of calling `load` directly, you can add attributes to the trigger element. Clicking this button loads the HTML from `/test/example_endpoint` into the container with the `example_container` ID:
+
+```html
+<button type="button" data-load-content="/test/example_endpoint" data-load-target="#example_container">Load</button>
+
+<div id="example_container">Loading…</div>
+```
+
+| Attribute | Description |
+|---|---|
+| `data-load-content` | URL of the endpoint that returns the HTML |
+| `data-load-target` | Selector of the container the HTML is placed in |
+| `data-load-method` | `replace` or `append` |
+| `data-load-trigger-type` | Whether loading is triggered by a `click` or `mouseenter` event |
+
+## JavaScript namespace
+
+Modules should not pollute the global JavaScript namespace. The `init` partial creates a `pos` namespace on the global `window` object, and modules extend it to store their data, translations and public interface. These objects are shared across modules, so never overwrite them, only extend them:
+
+| Object | Description |
+|---|---|
+| `window.pos` | Global namespace for all module-related data |
+| `window.pos.modules` | Public APIs and constructors of modules, namespaced by module, for example `window.pos.modules.myModule = {}` |
+| `window.pos.modules.active` | Active instances of modules that provide a public API |
+| `window.pos.profile` | Data of the currently logged-in user's profile |
+| `window.pos.translations` | Translations your JavaScript code needs |
+
+For example:
+
+```html
+<script>
+  window.pos.profile.myProfileVariable = 'foo';
+
+  window.pos.translations = {
+    ...window.pos.translations,
+    myTranslation: 'bar'
+  };
+</script>
+```
+
+The `init` partial also stores the CSRF token in `window.pos.csrfToken`.
+
+### Loading JavaScript components
+
+The `init` partial loads each JavaScript component with the async `import()` function, only when the page contains an element that needs it, and stores its instances in `pos.modules.active`. For example, the collapsible lists are loaded like this:
+
+{% raw %}
+```js
+if(document.querySelector('.pos-collapsible')){
+  import('{{ 'modules/common-styling/js/pos-collapsible.js' | asset_url }}').then(module => {
+    document.querySelectorAll('.pos-collapsible').forEach((element, index) => {
+      window.pos.modules.active[element.id || `pos-collapsible-${index}`] = new window.pos.modules.collapsible({
+        container: element,
+        id: element.id || `pos-collapsible-${index}`
+      });
+    });
+  });
+};
+```
+{% endraw %}
+
+Use the same pattern for the JavaScript of your own modules.
+
+### Debugging
+
+To enable debug mode, set `pos.debug` to `true` in the browser console. The module's components then log their events. To log debug data from your own module, use:
+
+```js
+pos.modules.debug([true || module.settings.debug], [module id (string)], [message (string)]);
+```
+
+### Communication between modules
+
+To let other code react to changes in your module, dispatch JavaScript events prefixed with `pos-`, and log them with `pos.modules.debug()` so developers can find them without reading your code:
+
+```js
+document.dispatchEvent(new CustomEvent('pos-somethingHappenedInMyModule', { bubbles: true, detail: { something: 'new value' } }));
+pos.modules.debug(module.settings.debug, 'event', 'pos-somethingHappenedInMyModule', { something: 'new value' });
+```
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-common-styling).
+
+## Related topics
+
+* [platformOS Modules](/developer-guide/modules/platformos-modules)
+* [Modules Introduction](/developer-guide/modules/modules)
+* [Overwriting a module file](/developer-guide/modules/modules#overwriting-a-module-file)
+* [Layouts](/developer-guide/pages/layouts)
+* [platformOS Design Kit](/kits/ui/platformos-design-kit)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Chat Module](/developer-guide/modules/platformos-modules/chat)

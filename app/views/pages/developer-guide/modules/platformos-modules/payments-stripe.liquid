@@ -1,0 +1,261 @@
+---
+converter: markdown
+metadata:
+  title: Payments Stripe Module
+  description: Stripe gateway for the Payments module. Accept payments with Stripe Checkout, charge saved payment methods, issue refunds, and use Stripe Connect.
+  toc: true
+---
+
+The **Payments Stripe** module is the Stripe gateway for the [Payments module](/developer-guide/modules/platformos-modules/payments). It supports [Stripe Checkout](https://docs.stripe.com/payments/checkout), direct charges, refunds, saving payment methods, and Stripe Connect (connected accounts and payouts). It handles Stripe webhooks and keeps the status of Payments module transactions in sync with Stripe.
+
+The gateway name is `stripe`.
+
+{% include 'alert/note', content: 'This module replaces the legacy Stripe integration described in [Integrating Stripe](/developer-guide/payments/integrating-stripe). The legacy articles cover a deprecated module and do not apply here.' %}
+
+## Installation
+
+```bash
+pos-cli modules install payments_stripe
+```
+
+**Dependencies:**
+
+* [Payments](/developer-guide/modules/platformos-modules/payments)
+* [Core](/developer-guide/modules/platformos-modules/core)
+* [User](/developer-guide/modules/platformos-modules/user)
+
+## Configuration
+
+### Stripe secret key
+
+Store your [Stripe secret key](https://docs.stripe.com/keys) in the `stripe_sk_key` variable of the Core module:
+
+{% raw %}
+```liquid
+{% liquid
+  function _ = 'modules/core/commands/variable/set', name: 'stripe_sk_key', value: 'sk_test_...'
+%}
+```
+{% endraw %}
+
+{% include 'alert/warning', content: 'The secret key gives full access to your Stripe account. Do not commit it to your repository or output it in HTML.' %}
+
+### Webhooks
+
+Register the webhook endpoints in Stripe by running the setup command:
+
+{% raw %}
+```liquid
+{% liquid
+  function res = 'modules/payments_stripe/commands/setup'
+%}
+```
+{% endraw %}
+
+The command uses the `stripe_sk_key` variable to create a webhook endpoint in Stripe pointing to `https://<current host>/payments/stripe/webhooks`, subscribed to the `checkout.session.expired`, `charge.succeeded`, `charge.pending`, and `setup_intent.succeeded` events. The host is taken from the current request, so run the command on the domain that should receive webhooks. It returns `true` on success, and logs an error and returns `false` if the `stripe_sk_key` variable is not set.
+
+If you use Stripe Connect, pass `with_connect: true` to also register `https://<current host>/payments/stripe/webhooks_connect` for the `account.updated` and `payout.paid` events.
+
+The module stores each endpoint's signing secret and verifies the `Stripe-Signature` header of every incoming webhook. Requests with an invalid signature, or to an endpoint that was not registered, are rejected with `403`.
+
+### Multiple Stripe accounts
+
+You can configure more than one Stripe account on one instance. Give each account a name and:
+
+- store its secret key in a variable named `stripe_sk_key_<name>`,
+- run the setup command with `stripe_account_name: '<name>'`, which registers webhooks at `/payments/stripe/webhooks/<name>` (and `/payments/stripe/webhooks_connect/<name>`),
+- pass `stripe_account_name` when you create transactions and other Stripe objects, so the module uses the matching key.
+
+## Accepting payments with Stripe Checkout
+
+The simplest flow creates a transaction, redirects the user to a Stripe Checkout session, and lets webhooks update the transaction status.
+
+First, create a form that posts line items to your payment page:
+
+```html
+<form action="/pay" method="POST">
+  <h3>Stubborn Attachments</h3>
+  <input type="number" min="1" value="1" name="line_items[][quantity]" />
+  <input type="hidden" name="line_items[][price_data][product_data][name]" value="Stubborn Attachments" />
+  <input type="hidden" name="line_items[][price_data][unit_amount]" value="10060" />
+  <input type="hidden" name="line_items[][price_data][currency]" value="USD" />
+  <button type="submit" id="checkout-button">Checkout</button>
+</form>
+```
+
+Then, in `app/views/pages/pay.liquid`, create a transaction and redirect the user to Stripe Checkout. The `gateway_params` hash is sent as the body of the [Checkout Session create request](https://docs.stripe.com/api/checkout/sessions/create), so you can use any parameter Stripe accepts:
+
+{% raw %}
+```liquid
+---
+method: post
+---
+{% liquid
+  assign total = 0
+  for item in context.params.line_items
+    assign line_price = item.price_data.unit_amount | times: item.quantity
+    assign total = total | plus: line_price
+  endfor
+
+  assign ids = '["1", "2"]' | parse_json
+  assign object = null | hash_merge: gateway: 'stripe', payable_ids: ids, amount_cents: total, currency: 'USD'
+  function object = 'modules/payments/commands/transactions/create', object: object
+
+  assign success_url = 'https://' | append: context.location.host | append: '/success/' | append: object.id
+  assign failed_url = 'https://' | append: context.location.host | append: '/cancel/' | append: object.id
+  assign stripe_params = null | hash_merge: mode: 'payment', success_url: success_url, cancel_url: failed_url, line_items: context.params.line_items
+  function url = 'modules/payments/helpers/pay_url', transaction: object, gateway_params: stripe_params
+
+  redirect_to url, status: 303
+%}
+```
+{% endraw %}
+
+Finally, display the result in `app/views/pages/success.liquid`:
+
+{% raw %}
+```liquid
+---
+slug: success/:transaction_id
+---
+{% liquid
+  function transaction = 'modules/payments/queries/transactions/find', id: context.params.transaction_id
+%}
+<h1>Your payment (#{{ transaction.id }}) was successful</h1>
+<p>You paid {{ transaction.amount_cents | pricify_cents }}.</p>
+```
+{% endraw %}
+
+To react to the payment, for example to mark an order as paid, listen to the [Payments module events](/developer-guide/modules/platformos-modules/payments#events) such as `payments_transaction_succeeded`.
+
+### Test card
+
+In test mode, use the following card details:
+
+- Card number: `4242 4242 4242 4242`
+- Any valid future date, such as `12/34`
+- Any three-digit CVC (four digits for American Express cards)
+- Any value for other form fields
+
+### Checking the status of a checkout
+
+For a transaction that is still `new`, you can ask Stripe for the current state of its checkout session with `modules/payments/commands/transactions/finalize`:
+
+{% raw %}
+```liquid
+{% liquid
+  function object = 'modules/payments/commands/transactions/finalize', transaction: transaction, requester_id: 'system'
+%}
+```
+{% endraw %}
+
+Depending on the session state, the transaction is marked as `succeeded`, `pending` (for unpaid bank payments), or `expired`. A session that is still open is expired in Stripe and the transaction is marked as `expired`.
+
+## Payment modes
+
+Instead of `pay_url`, you can use the `modules/payments/helpers/pay_object` helper, which returns the full Stripe response and accepts a `payment_mode` parameter:
+
+| Payment mode | Stripe API | Use case |
+|---|---|---|
+| `checkout` (default) | [Checkout Sessions](https://docs.stripe.com/payments/checkout/how-checkout-works) | Redirect the user to Stripe Checkout. |
+| `charge` | [Charges](https://docs.stripe.com/api/charges/create) | Charge a payment method right away. Used for payment methods added without the Stripe Checkout flow. |
+| `payment_intent` | [Payment Intents](https://docs.stripe.com/api/payment_intents/create) | Charge a payment method right away. Used for payment methods added with the Stripe Checkout flow. |
+
+{% raw %}
+```liquid
+{% liquid
+  function pay_object = 'modules/payments/helpers/pay_object', transaction: transaction, gateway_params: stripe_params, payment_mode: 'payment_intent'
+%}
+```
+{% endraw %}
+
+The helper stores the Stripe ID of the charge, payment intent, or setup intent as the `gateway_transaction_id` of the transaction, so webhooks can be matched with it. If the charge or payment intent fails, the transaction is marked as `failed`. You can pass an `idempotency_key` in `gateway_params`; it is sent as the `Idempotency-Key` header.
+
+## Saving payment methods
+
+`modules/payments_stripe/commands/stripe_checkout/setup_intent` starts a Stripe Checkout session in setup mode, which lets a user save a payment method for later use. It creates a local setup intent record with the given `reference_id`. When Stripe sends the `setup_intent.succeeded` webhook, the module creates the customer and payment method records and publishes the `payments_stripe_setup_intent_succeeded` event.
+
+## Refunds
+
+Create a refund for a transaction with `modules/payments_stripe/commands/stripe_refund/create`:
+
+{% raw %}
+```liquid
+{% liquid
+  assign object = null | hash_merge: amount: 1000, refund_application_fee: false, reverse_transfer: false, reason: 'requested_by_customer'
+  function refund = 'modules/payments_stripe/commands/stripe_refund/create', object: object, transaction: transaction
+%}
+```
+{% endraw %}
+
+- `amount` is required and must be greater than `0`.
+- `refund_application_fee` and `reverse_transfer` are required (use `false` when you do not use Stripe Connect).
+- `reason` is optional and must be one of `duplicate`, `fraudulent`, or `requested_by_customer`.
+
+The refund is sent for the charge or payment intent stored in the transaction's `gateway_transaction_id`. The transaction ID, payer ID, and payable IDs are added to the refund metadata. The module stores a local refund record and updates it with the Stripe response.
+
+## Stripe Connect
+
+The module supports [Stripe Connect](https://docs.stripe.com/connect) with Express accounts:
+
+- `modules/payments_stripe/commands/connected_accounts/create` creates a connected account for a `reference_id` (for example, a profile ID) and stores it locally. If you do not pass an existing `account_id`, it creates a new Express account in Stripe. If an account already exists for the `reference_id`, it returns the existing one.
+- `modules/payments_stripe/commands/stripe_connected_accounts/get_onboarding_link` returns a Stripe onboarding link for a connected account. Pass `object` (the connected account), `return_url`, and optionally `refresh_url`.
+- `modules/payments_stripe/commands/stripe_connected_accounts/get_dashboard_link` returns a login link to the Stripe Express dashboard for a connected account.
+
+When you register webhooks with `with_connect: true`, the module updates connected accounts on `account.updated` and stores payouts on `payout.paid`.
+
+## Webhooks
+
+The webhook pages handle the following Stripe events:
+
+| Endpoint | Event | Effect |
+|---|---|---|
+| `/payments/stripe/webhooks` | `charge.succeeded`, `charge.pending`, `charge.failed` | Updates the status of the matching transaction |
+| `/payments/stripe/webhooks` | `checkout.session.expired` | Marks the matching transaction as expired |
+| `/payments/stripe/webhooks` | `charge.dispute.created`, `charge.dispute.closed` | Publishes the `payments_stripe_charge_dispute_created` or `payments_stripe_charge_dispute_closed` event |
+| `/payments/stripe/webhooks` | `setup_intent.succeeded` | Stores the customer and payment method |
+| `/payments/stripe/webhooks_connect` | `account.updated` | Updates the connected account |
+| `/payments/stripe/webhooks_connect` | `payout.paid` | Stores the payout |
+
+Transactions are matched using the `transaction_id` in the Stripe object metadata, or the stored `gateway_transaction_id`. Webhooks for transactions that belong to a different host are acknowledged with `202` and ignored. Every received webhook is stored as a gateway request in the Payments module.
+
+{% include 'alert/note', content: 'The setup command subscribes only to a subset of these events. To receive the other events, such as `charge.failed` or dispute events, add them to the webhook endpoint in your Stripe dashboard.' %}
+
+## Events
+
+Besides the [transaction events of the Payments module](/developer-guide/modules/platformos-modules/payments#events), this module publishes:
+
+| Event | Payload |
+|---|---|
+| `payments_stripe_setup_intent_succeeded` | `setup_intent_id`, `payment_method_id` |
+| `payments_stripe_connected_account_updated` | `connected_account_id`, `reference_id`, `account_state` |
+| `payments_stripe_connected_account_deleted` | `connected_account_id`, `reference_id` |
+| `payments_stripe_payout_paid` | `payout_id`, `connected_account_id`, `connected_account_gateway_id`, `reference_id` |
+| `payments_stripe_charge_dispute_created`, `payments_stripe_charge_dispute_closed` | `transaction_id`, `status` |
+
+See [Handling events](/developer-guide/modules/platformos-modules/core#handling-events) in the Core module documentation to learn how to write a consumer.
+
+## Queries
+
+The module stores Stripe objects locally and provides queries to load them:
+
+| Object | Queries |
+|---|---|
+| Connected accounts | `modules/payments_stripe/queries/connected_accounts/find`, `find_by_account_id`, `find_by_reference_id`, `search` |
+| Customers | `modules/payments_stripe/queries/customers/find`, `find_by_customer_id`, `find_by_reference_id`, `search` |
+| Payment methods | `modules/payments_stripe/queries/payment_methods/find`, `find_by_payment_method_id`, `search` |
+| Payouts | `modules/payments_stripe/queries/payouts/find`, `find_by_payout_id`, `search` |
+| Refunds | `modules/payments_stripe/queries/refunds/find`, `search` |
+| Setup intents | `modules/payments_stripe/queries/setup_intents/find`, `find_by_reference_id`, `search` |
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-payments-stripe).
+
+## Related topics
+
+* [Payments Module](/developer-guide/modules/platformos-modules/payments)
+* [Payments Example Gateway Module](/developer-guide/modules/platformos-modules/payments-example-gateway)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [User Module](/developer-guide/modules/platformos-modules/user)
+* [Stripe API reference](https://docs.stripe.com/api)

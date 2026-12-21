@@ -1,0 +1,229 @@
+---
+converter: markdown
+metadata:
+  title: WebSocket Module
+  description: Generic, reusable WebSocket and Server-Sent Events publish/subscribe for platformOS, with registered rooms, per-room authorization and server-side broadcasting.
+  toc: true
+---
+
+The WebSocket module provides generic, reusable publish/subscribe messaging for platformOS applications, over WebSocket or Server-Sent Events (SSE). Your pages join rooms from JavaScript, exchange messages with everyone else in the room, and receive messages your server pushes from background jobs, event consumers or admin actions.
+
+platformOS supports WebSockets natively: the platform runs a gateway at `/websocket`, and Liquid integrates with it by convention, with `subscribed` and `receive` partials for each channel and the `channel_send_message` GraphQL mutation for messages sent by the server (see [Using WebSockets with platformOS](/use-cases/using-websockets)). The WebSocket module builds on top of this. It provides one reusable channel, `pos_websocket`, that any application can create rooms on without adding channel files of its own.
+
+## Overview
+
+* A JavaScript API to join rooms, receive messages and send them
+* Two transports for the same rooms: WebSocket (two-way) and Server-Sent Events (read-only)
+* Rooms that must be registered before anyone can join, either public or private to their members
+* A command to push messages to a room from the server
+* Events you can add consumers for, to store, moderate or forward messages
+
+## Installation
+
+1. Navigate to your project directory.
+2. Run the installation command:
+
+   ```bash
+   pos-cli modules install websocket
+   ```
+
+### Dependencies
+
+* [Core module](/developer-guide/modules/platformos-modules/core), for [events](/developer-guide/modules/platformos-modules/core#events) and validations
+
+The module has no dependency on the User or Common Styling modules. Authorization only needs `context.current_user`, which platformOS provides regardless of the authentication module you use, and the module has no styled UI.
+
+## Setup
+
+### Quick start with the install generator
+
+The fastest way to set up the module is the bundled `install` generator:
+
+```bash
+pos-cli generate run modules/websocket/generators/install
+```
+
+It asks which of your layouts to add the `init` partial to (or offers to create `app/views/layouts/application.liquid` when you have none), and whether to register a starter room. If you choose to register a room, it asks for the environment, the room ID, whether the room is public and the ID of the user recorded as its creator. It then generates a migration that registers the room and deploys it to that environment.
+
+If you prefer to set things up by hand, follow the steps below.
+
+### Add the init partial to your layout
+
+Render the `init` partial once per page, in the `<head>` or just before `</body>`:
+
+{% raw %}
+```liquid
+{% render 'modules/websocket/init' %}
+```
+{% endraw %}
+
+It sets up the JavaScript API at `window.pos.modules.active.websocket` (also available as `window.pos.modules.websocket`). It accepts these optional parameters:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `websocket_url` | `/websocket` | URL of the WebSocket gateway |
+| `events_url` | `/anycable-events` | URL of the Server-Sent Events endpoint |
+
+The WebSocket transport uses the [@rails/actioncable](https://www.npmjs.com/package/@rails/actioncable) library, which the partial loads from a CDN as an ES module, so no bundling is needed.
+
+### Register a room
+
+Rooms don't exist until something registers them. Nobody can join a room that hasn't been registered, and no room is public by default. To register a room, call the `find_or_create` command:
+
+{% raw %}
+```liquid
+{% liquid
+  function room = 'modules/websocket/commands/rooms/find_or_create',
+    room_id: 'chat-42',
+    public: false,
+    created_by: context.current_user.id
+%}
+```
+{% endraw %}
+
+The command is idempotent: calling it again for the same `room_id` returns the existing room. The visibility of a room is set when it's created and can't be changed by registering it again.
+
+* **Public rooms** (`public: true`): any logged-in user can join and send messages.
+* **Private rooms** (`public: false`, the default): only members can join and send messages. The creator is added as a member automatically. Add other members with the `modules/websocket/commands/rooms/members/add` command, which takes `room_id` and `user_id`:
+
+{% raw %}
+```liquid
+{% liquid
+  function member = 'modules/websocket/commands/rooms/members/add',
+    room_id: 'chat-42',
+    user_id: invited_user.id
+%}
+```
+{% endraw %}
+
+Both commands return the record with `valid` and `errors`. Adding an existing member does nothing and returns the existing membership. The command doesn't check who is adding whom, so apply your own invitation rules before calling it.
+
+You can also register rooms and add members from the browser with the [HTTP endpoints](#http-endpoints).
+
+The `room_id` is a free-form string. Namespace it yourself, for example `chat-` followed by a conversation ID, or `presence-` followed by a page slug, to keep unrelated features from sharing a room.
+
+## Joining rooms and exchanging messages
+
+Once the `init` partial is rendered and the room is registered, join the room and send messages from JavaScript:
+
+```html
+<script type="module">
+  window.pos.modules.active.websocket.subscribe('chat-42', {
+    received: function(data) { console.log('got', data); },
+    connected: function() { console.log('joined'); },
+    rejected: function() { console.log('not authorized for this room'); }
+  });
+
+  window.pos.modules.active.websocket.send('chat-42', { text: 'hello' });
+</script>
+```
+
+### JavaScript API
+
+| Method | Description |
+|---|---|
+| `subscribe(roomId, callbacks)` | Joins the room over WebSocket. Two-way: you can `send` messages to the room |
+| `subscribeSSE(roomId, callbacks)` | Joins the same room over Server-Sent Events. Read-only, see [Server-Sent Events](#server-sent-events) |
+| `send(roomId, payload)` | Sends a payload to a room joined with `subscribe`. Returns `false` when the page hasn't joined the room over WebSocket |
+| `unsubscribe(roomId)` | Leaves the room, whichever transport was used |
+
+The `callbacks` object can contain these functions, all optional:
+
+| Callback | Called when |
+|---|---|
+| `received(data)` | A message arrives in the room |
+| `connected()` | The page joined the room |
+| `disconnected()` | The connection was lost |
+| `rejected()` | The user is not authorized to join the room |
+
+Subscriptions are identified by room ID, so a page can join several rooms at once and use different transports for them, for example read one room over SSE and join another over WebSocket.
+
+### Trusting message data
+
+When a client sends a message, the module checks that the sender is authorized for the room and then broadcasts the message to everyone in it. It always sets the `user_id` field of the message to the ID of the user who sent it, so subscribers can rely on `user_id` to know who sent a message. Every other field of the payload comes from the client, so treat it as untrusted input.
+
+## Sending messages from the server
+
+To push a message to a room from the server, for example from a background job, an event consumer or an admin action, call the `broadcast` command:
+
+{% raw %}
+```liquid
+{% liquid
+  function result = 'modules/websocket/commands/messages/broadcast',
+    room_id: 'chat-42',
+    payload: { "text": "Someone joined the room" }
+%}
+```
+{% endraw %}
+
+It sends the payload to everyone currently in the room and returns `{ "sent": true }`. This is a trusted server-side call, so it doesn't check room membership. You don't need it for messages sent by clients, as the module broadcasts those itself.
+
+## Server-Sent Events
+
+Any room can be read over Server-Sent Events instead of WebSocket. It's the same channel, with the same rooms and the same authorization, only a different transport, useful for clients that only need to receive messages, like a notification feed or a live counter:
+
+```html
+<script type="module">
+  window.pos.modules.active.websocket.subscribeSSE('chat-42', {
+    connected: function() { console.log('subscribed'); },
+    rejected: function() { console.log('not authorized for this room'); },
+    received: function(data) { console.log('got', data); }
+  });
+</script>
+```
+
+Compared to `subscribe`, keep in mind that:
+
+* **SSE is read-only.** A room joined with `subscribeSSE` has no `send`: `send` only works for rooms joined with `subscribe`. If clients need to send messages to a room, join it with `subscribe`, or push messages from the server with the `broadcast` command.
+* **A rejection looks like an error.** The gateway answers a rejected subscription with an error response, and the browser `EventSource` can't expose its status. The module therefore treats an error before the subscription is confirmed as a rejection: it calls `rejected` and closes the connection. Errors after the confirmation call `disconnected`.
+* **The endpoint is `/anycable-events`.** platformOS serves SSE at this path, and it is always enabled. If your environment routes it elsewhere, pass the path to the `init` partial in the `events_url` parameter.
+
+The module builds the full channel identifier (the `pos_websocket` channel and the `room_id`) for you. For more details on the SSE transport, see [Following a room with Server-Sent Events](/use-cases/using-websockets#following-a-room-with-server-sent-events-sse).
+
+## Authorization
+
+Rooms are private by default. Both the `subscribed` and the `receive` partials of the `pos_websocket` channel use the `modules/websocket/queries/rooms/authorized` query, so joining a room and sending messages to it follow the same rules:
+
+1. Visitors who are not logged in can't join any room.
+2. A room that hasn't been registered can't be joined by anyone.
+3. A public room can be joined by any logged-in user.
+4. A private room can only be joined by its creator and the members added with the `members/add` command.
+
+The rooms and their members are stored in two tables, `room` and `room_member`. The module can't know about authorization rules that belong to your domain, for example "only the participants of conversation 42". If you need such rules, [overwrite](/developer-guide/modules/modules#overwriting-a-module-file) the channel partials:
+
+```
+app/modules/websocket/public/views/partials/channels/pos_websocket/subscribed.liquid
+app/modules/websocket/public/views/partials/channels/pos_websocket/receive.liquid
+```
+
+`subscribed.liquid` must output `true` or `false`. Overwrite `receive.liquid` if you need to reject or transform messages before they are broadcast.
+
+## HTTP endpoints
+
+The module provides two endpoints to manage rooms from the browser. Both take form fields and return JSON with `ok: true` or `ok: false` and a matching HTTP status: `401` when the user isn't logged in, `403` when they aren't authorized for the room, and `422` with an `errors` object when validation fails.
+
+| HTTP method | Slug | Page file path | Description |
+|---|---|---|---|
+| POST | `/sockets/rooms` | `modules/websocket/public/views/pages/sockets/rooms.liquid` | Registers a room, or returns the existing one. Parameters: `room_id` (required) and `public` (optional, `false` by default). The current user becomes the room's creator. Returns `room_id` and `public` |
+| POST | `/sockets/members` | `modules/websocket/public/views/pages/sockets/members.liquid` | Adds a user to a room. Parameters: `room_id` and `user_id`, which must belong to an existing user. The current user must already be authorized for the room, so nobody can invite themselves to a private room |
+
+## Events
+
+The module publishes [Core module events](/developer-guide/modules/platformos-modules/core#events). Add consumers in `app/lib/consumers/<event_name>/<consumer_name>.liquid` to store messages, moderate them or forward them to other systems, without changing the module's files:
+
+| Event | Payload | Published when |
+|---|---|---|
+| `websocket_message_received` | `room_id`, `user_id`, `payload` | A message sent by a client passed authorization and is broadcast to the room |
+| `websocket_message_sent` | `room_id`, `payload` | The `broadcast` command pushed a message from the server |
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-websocket).
+
+## Related topics
+
+* [Using WebSockets with platformOS](/use-cases/using-websockets)
+* [Chat Module](/developer-guide/modules/platformos-modules/chat)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [Overwriting a module file](/developer-guide/modules/modules#overwriting-a-module-file)
+* [Background jobs](/developer-guide/background-jobs/background-jobs)

@@ -1,0 +1,174 @@
+---
+converter: markdown
+metadata:
+  title: Payments Module
+  description: A gateway-agnostic payments module for platformOS that stores transactions and gateway requests and publishes events when payment status changes.
+  toc: true
+---
+
+The **Payments** module handles payments through pluggable payment gateways. It provides a universal transaction model, logs all communication with the gateway, and publishes events when a payment status changes. The payment itself is handled on the payment provider's website, to which you redirect the user.
+
+The Payments module does not process money by itself. You install it together with a gateway module, such as [Payments Stripe](/developer-guide/modules/platformos-modules/payments-stripe), or the [Payments Example Gateway](/developer-guide/modules/platformos-modules/payments-example-gateway) for testing.
+
+{% include 'alert/note', content: 'This page describes the current Payments module, built on the [Core module](/developer-guide/modules/platformos-modules/core) with commands and events. It is not the legacy, deprecated Payments module described in the articles under [Payments](/developer-guide/payments/integrating-stripe), such as Integrating Stripe and Processing Payments with GraphQL Mutations. Those articles cover the old module and do not apply here.' %}
+
+## Overview
+
+The module delivers:
+
+- **Transaction model** (`modules/payments/transaction`): a universal interface for payments. It stores the amount, currency, gateway, payer, the IDs of the objects being paid for, and the payment status.
+- **Gateway request model** (`modules/payments/gateway_request`): stores requests sent to the payment gateway and notifications received from it (for example, webhooks), so every communication with the gateway API is traceable.
+- **The `pay_url` helper**: generates the URL of the gateway payment page for a given transaction.
+- **Events** published whenever a transaction status changes.
+
+## Installation
+
+```bash
+pos-cli modules install payments
+```
+
+**Dependencies:**
+
+* [Core](/developer-guide/modules/platformos-modules/core)
+
+Install at least one gateway module as well. See [Payment gateways](#payment-gateways).
+
+## Payment gateways
+
+The gateway is selected per transaction with the `gateway` field. A gateway named `<gateway>` is implemented by a module named `payments_<gateway>`, and the Payments module dispatches to it by this naming convention.
+
+Available gateway modules:
+
+| Gateway name | Module | Description |
+|---|---|---|
+| `stripe` | [Payments Stripe](/developer-guide/modules/platformos-modules/payments-stripe) | Stripe Checkout, direct charges, refunds, and Stripe Connect |
+| `example_gateway` | [Payments Example Gateway](/developer-guide/modules/platformos-modules/payments-example-gateway) | A fake gateway for development and testing that does not process any money |
+
+### Implementing a gateway
+
+A gateway module named `payments_<gateway>` should:
+
+- implement the `modules/payments_<gateway>/helpers/is_configured` function, which returns `true` when the gateway is ready to use,
+- implement the `modules/payments_<gateway>/helpers/pay_url` function, which returns the URL where you redirect the user to pay (it receives `transaction` and `gateway_params`),
+- optionally implement `modules/payments_<gateway>/helpers/pay_object`, which returns the full gateway response object instead of just the URL,
+- implement `modules/payments_<gateway>/commands/transaction_finalize`, used by `modules/payments/commands/transactions/finalize` to check and update the status of a transaction with the gateway,
+- call `modules/payments/commands/transactions/update_status` once the payment status changes,
+- call `modules/payments/commands/gateway_requests/send` whenever it communicates with the external API,
+- call `modules/payments/commands/gateway_requests/receive` when it receives a webhook notification,
+- implement any pages it needs under the `/payments/<gateway>/*` namespace.
+
+The [Payments Example Gateway](/developer-guide/modules/platformos-modules/payments-example-gateway) is a minimal reference implementation.
+
+## Usage
+
+### Create a transaction
+
+Create a transaction with the `modules/payments/commands/transactions/create` command. Check the page of your gateway module for any additional parameters the gateway requires, such as line items or buyer details.
+
+{% raw %}
+```liquid
+{% liquid
+  assign ids = '["1", "2"]' | parse_json
+  assign object = null | hash_merge: gateway: 'example_gateway', payable_ids: ids, amount_cents: 1001, currency: 'USD', payer_id: '1'
+  function object = 'modules/payments/commands/transactions/create', object: object
+%}
+```
+{% endraw %}
+
+| Field | Required | Description |
+|---|---|---|
+| `gateway` | yes | Gateway name, for example `stripe` or `example_gateway` |
+| `payable_ids` | yes | Array of IDs of the objects being paid for (at least one) |
+| `amount_cents` | yes | Amount in the smallest currency unit |
+| `currency` | yes | Currency code |
+| `payer_id` | no | ID of the payer |
+| `gateway_transaction_id` | no | ID of the payment in the gateway API |
+| `stripe_account_name` | no | Name of the Stripe account to use, when you configure multiple Stripe accounts |
+
+A new transaction starts with the `new` status.
+
+### Redirect the user to the gateway
+
+Generate the payment URL with `modules/payments/helpers/pay_url` and redirect the user to it:
+
+{% raw %}
+```liquid
+{% liquid
+  assign gateway_params = null | hash_merge: success_url: 'https://yourpage.com/successinfo'
+  function url = 'modules/payments/helpers/pay_url', transaction: object, gateway_params: gateway_params
+  redirect_to url, status: 303
+%}
+```
+{% endraw %}
+
+The `gateway_params` hash is passed to the gateway module, so its contents depend on the gateway. In non-production environments you can also pass `use_fallback` with the name of another gateway: when the transaction's gateway is not configured, the fallback gateway's `pay_url` is used instead.
+
+### React to payment status changes
+
+Implement consumers for the payment events described in [Events](#events), for example to mark an order as paid. See [Handling events](/developer-guide/modules/platformos-modules/core#handling-events) in the Core module documentation to learn how to write a consumer.
+
+## Transaction statuses
+
+The transaction status is stored in the `c__status` field. The gateway reports one of the payment statuses below, which the module maps to a status name:
+
+| Payment status | Status name | Meaning |
+|---|---|---|
+| `new` | `app.statuses.transactions.new` | Payment started |
+| `pending` | `app.statuses.transactions.pending` | Payment is in progress |
+| `succeeded` | `app.statuses.transactions.succeeded` | Money received |
+| `expired` | `app.statuses.transactions.expired` | Payment session expired, no money received |
+| `failed` (or any other value) | `app.statuses.transactions.failed` | Payment failed, no money received |
+
+Every status change is also recorded with the status handling of the [Core module](/developer-guide/modules/platformos-modules/core#status-handling), so you can load the status history of a transaction.
+
+`succeeded` is terminal: once a transaction has succeeded, a later failed or expired notification does not change its status.
+
+## Events
+
+When a transaction status changes, the module publishes one of the following events, which your application can listen to. Each event carries the `transaction_id`.
+
+- `payments_transaction_pending`
+- `payments_transaction_succeeded`
+- `payments_transaction_failed`
+- `payments_transaction_expired`
+
+## Queries
+
+| Query | Parameters |
+|---|---|
+| `modules/payments/queries/transactions/find` | `id`, `with_gateway_requests` (default `false`), `with_statuses` (default `false`) |
+| `modules/payments/queries/transactions/search` | `limit` (default `20`), `page` (default `1`), `id`, `payable_ids`, `amount_cents`, `currency`, `gateway`, `payer_id`, `c__status`, `gateway_transaction_id`, `gateway_transaction_ids`, `stripe_account_name`, `with_gateway_requests`, `with_statuses` |
+| `modules/payments/queries/gateway_requests/find` | `id` |
+| `modules/payments/queries/gateway_requests/search` | `limit`, `page`, `id`, `name`, `external_id`, `gateway`, `gateway_object_id`, `gateway_object_ids`, `response_status`, `api_call_name`, `stripe_account_name` |
+
+Example:
+
+{% raw %}
+```liquid
+{% liquid
+  function transaction = 'modules/payments/queries/transactions/find', id: context.params.transaction_id
+%}
+<h1>Your payment (#{{ transaction.id }}) was successful</h1>
+```
+{% endraw %}
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `modules/payments/commands/transactions/create` | Creates a transaction (see [Create a transaction](#create-a-transaction)). |
+| `modules/payments/commands/transactions/update_status` | Updates the status of a `transaction` using `object.payment_status` and publishes the matching event. Accepts `requester_id` and `request_payload`. |
+| `modules/payments/commands/transactions/finalize` | Asks the gateway of a `transaction` to check and update its status. |
+| `modules/payments/commands/gateway_requests/send` | Stores an outgoing gateway request and sends it as an API call. |
+| `modules/payments/commands/gateway_requests/receive` | Stores an incoming gateway notification, such as a webhook. |
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-payments).
+
+## Related topics
+
+* [Payments Stripe Module](/developer-guide/modules/platformos-modules/payments-stripe)
+* [Payments Example Gateway Module](/developer-guide/modules/platformos-modules/payments-example-gateway)
+* [Core Module](/developer-guide/modules/platformos-modules/core)
+* [platformOS Modules](/developer-guide/modules/platformos-modules)

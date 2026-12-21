@@ -1,0 +1,145 @@
+---
+converter: markdown
+metadata:
+  title: Data Export API Module
+  description: The Data Export API module exposes HTTP endpoints, protected with an API key, that let third parties export records and users from your instance.
+  toc: true
+---
+
+The **Data Export API module** lets you export your instance's data through an HTTP API. It is designed for third parties, such as data agencies, that need to consume data from your application and load it into their own systems without access to your Partner Portal account or pos-cli credentials.
+
+Under the hood, the module wraps the platformOS [data export with GraphQL](/developer-guide/data-import-export/export) in three JSON endpoints protected with an API key.
+
+## Overview
+
+The module supports:
+
+* Exporting only records, only users, or both
+* Using GraphQL filters to decide which records and users are exported
+* Encrypting the exported data with your PGP key
+* Restricting the IP addresses that can call the API
+
+## Installation
+
+Install the module with pos-cli:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+pos-cli modules install data_export_api
+</code></pre>
+
+The module depends on:
+
+* [Core module](/developer-guide/modules/platformos-modules/core)
+
+## Authentication
+
+On deployment, the module runs a migration (`modules/data_export_api/public/migrations/20231019145218_generate_api_key.liquid`) that generates a random 30-character key and stores it in the `_data_export_api_key` [constant](/api-reference/liquid/platformos-objects). The migration also writes the key to the instance logs with the type `DATA EXPORT API KEY`, so you can read it with `pos-cli logs` or find it in the constants of your instance in the Partner Portal.
+
+Every request must send this key in the `API_KEY` HTTP header. A request with a missing or invalid key gets a `401` response:
+
+```json
+{
+  "errors": {
+    "401": ["API_KEY header invalid"]
+  }
+}
+```
+
+{% include 'alert/warning', content: 'Anyone who has the API key can download your instance data. Share it only with trusted parties and restrict access by IP address whenever possible. To rotate the key, set the <code>_data_export_api_key</code> constant to a new value.' %}
+
+### Restricting IP addresses
+
+To allow only specific IP addresses to call the API, set the `_data_export_whitelisted_ips` constant to a comma-separated list of addresses, for example:
+
+```
+83.28.78.119,83.28.78.120,83.28.78.121
+```
+
+The module compares the first address in the `X-Forwarded-For` header with this list. Requests from other addresses get a `401` response with the message `IP address not allowed`. When the constant is not set, requests from any address are allowed.
+
+## Endpoints
+
+All endpoints return JSON.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/_api/data-exports` | Starts a new data export. |
+| `GET` | `/_api/data-exports/:id` | Returns the status of an export and, when it is ready, the URL of the file. |
+| `DELETE` | `/_api/data-exports/:id` | Deletes an export. |
+
+### Creating an export
+
+Send a `POST` request to `/_api/data-exports`. The export options are read from the `data_export` parameter:
+
+| Parameter | Description |
+|---|---|
+| `data_export[records_filter]` | Optional. A filter that selects the records to export. It is passed as the `filter` of the `records` argument of the `data_export` GraphQL mutation. |
+| `data_export[users_filter]` | Optional. A filter that selects the users to export. It is passed as the `filter` of the `users` argument of the `data_export` GraphQL mutation. |
+| `data_export[encryption]` | Optional. GPG encryption settings, for example `{ "key": "<your public PGP key>" }`. When provided, the content of each exported CSV file is encrypted with your key. |
+
+For example, to export all data:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+curl -X POST https://example.com/_api/data-exports \
+  -H "Content-Type: application/json" \
+  -H "API_KEY: &lt;your API key&gt;" \
+  -d '{ "data_export": {} }'
+</code></pre>
+
+The export runs asynchronously in the background. The response describes the new export, including its `id`, `status`, `url`, `created_at`, and `updated_at`. Save the `id`: you need it to check the export status.
+
+### Checking the export status
+
+Send a `GET` request to `/_api/data-exports/:id` with the `id` returned when you created the export:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+curl https://example.com/_api/data-exports/&lt;id&gt; \
+  -H "API_KEY: &lt;your API key&gt;"
+</code></pre>
+
+The response contains the export's `id`, `status`, `url`, `created_at`, and `updated_at`. Depending on the amount of data, generating the export can take some time. Poll this endpoint until the export is complete, then download the ZIP file from `url`.
+
+The ZIP file contains CSV files with the exported data and is compatible with [data import from CSV](/developer-guide/data-import-export/import). Record files are split into multiple files when they exceed 10,000 rows.
+
+### Deleting an export
+
+When you no longer need an export, send a `DELETE` request to `/_api/data-exports/:id`:
+
+<pre class="command-line" data-user="user" data-host="host"><code class="language-bash">
+curl -X DELETE https://example.com/_api/data-exports/&lt;id&gt; \
+  -H "API_KEY: &lt;your API key&gt;"
+</code></pre>
+
+## Using the commands in Liquid
+
+The endpoints are built from commands and a query that you can also call from your own Liquid code:
+
+| Name | Description |
+|---|---|
+| `modules/data_export_api/commands/data_exports/create` | Starts a data export. Accepts an `object` with optional `records_filter`, `users_filter`, and `encryption` keys. |
+| `modules/data_export_api/queries/data_exports/find` | Returns the data export with the given `id`. |
+| `modules/data_export_api/commands/data_exports/delete` | Deletes the data export passed as `object` (requires `id`). |
+
+{% raw %}
+```liquid
+{% liquid
+  assign options = {}
+  function data_export = 'modules/data_export_api/commands/data_exports/create', object: options
+
+  # later, for example in a background job
+  function data_export = 'modules/data_export_api/queries/data_exports/find', id: data_export.id
+%}
+```
+{% endraw %}
+
+## Source code
+
+The source code, changelog and issue tracker for the module are available in the [pos-modules repository on GitHub](https://github.com/Platform-OS/pos-modules/tree/master/pos-module-data-export-api).
+
+## Related topics
+
+* [Data export](/developer-guide/data-import-export/export)
+* [Data import](/developer-guide/data-import-export/import)
+* [platformOS modules](/developer-guide/modules/platformos-modules)
+* [Core module](/developer-guide/modules/platformos-modules/core)
+* [Reports module](/developer-guide/modules/platformos-modules/reports)
