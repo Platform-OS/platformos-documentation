@@ -1,8 +1,8 @@
 ---
 converter: markdown
 metadata:
-  title: Personal API tokens with scopes, user forms with resource_owner self return 403, empty translation files no longer break app export
-  description: December 28, 2026 — version 21.2.0
+  title: Personal API tokens with scopes, user forms with resource_owner self return 403, empty translation files no longer break app export, internal API calls fixed
+  description: December 28, 2026 — versions 21.2.0 and 21.3.0
   skip_contribute_button: true
   last_edit: false
 slug: release-notes/28-DEC-26
@@ -21,4 +21,6 @@ slug: release-notes/28-DEC-26
   <br>_Deployed to: Production (shared stack)._
 * **A [translation file](/developer-guide/translations/multilanguage-page) with nothing under its language code no longer breaks app export**: Deploying an empty translation file, or one that contains only the language code (such as `pl:`), stored an unusable translation, and from then on every full app export of the Instance (for example `pos-cli pull` or an Instance backup) failed with `no implicit conversion of nil into Hash`. Such files now deploy as "no translations", and app exports skip a translation already stored this way, so affected Instances can export again without any clean-up. A translation file with a single value under the language code (such as `en: Hello`) or with an empty translation key now fails the deploy with an error naming the file, instead of being accepted; put your translations under the language code as `key: value` pairs.
 * **Opening `/auth/failure` directly redirects to the homepage instead of returning a server error**: `/auth/failure` is the [reserved URL](/developer-guide/reserved-names-and-defaults/reserved-urls) platformOS uses when a sign-in through an [identity provider](/developer-guide/identity-providers/identity-providers) fails. Visiting it directly, without a sign-in attempt, returned a server error. It now redirects to `/`, like a failed sign-in does. Sign-in through identity providers is not affected.
+  <br>_Deployed to: Production (shared stack)._
+* **API call notifications sent with the `internal` option no longer fail with "does not resolve to a public address"**: An API call notification sent with `options: { internal: true }`, which sends the request to your own Instance, was refused with `ApiCallFailed: Refused - ... does not resolve to a public address`. Internal API calls now reach your Instance as before.
   <br>_Deployed to: Production (shared stack)._
