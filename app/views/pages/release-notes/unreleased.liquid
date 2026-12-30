@@ -11,9 +11,17 @@ metadata:
 
 <h4 class="release-note release-note__new">NEW</h4>
 
+* **[Personal API tokens](/developer-guide/partner-portal/users/personal-tokens) with scopes** (2026-12-15): Instances now accept personal API tokens created in the Partner Portal. One personal token can work on several Instances, and you can limit what it may do with scopes, for example read-only access. A request that the token's scopes don't cover is refused with `403` and `"error": "insufficient_scope"`, and `required_scopes` lists the scopes that are missing. A personal token that needs a two-factor session is refused with `401` and `"error": "two_factor_required"`, like other tokens. To use a personal token with pos-cli, you need pos-cli 6.9.0 or later. Existing per-Instance tokens keep full access and work as before.
+  <br>_Deployed to: Staging (private stacks)._
 
 <h4 class="release-note release-note__improved">IMPROVED</h4>
 
+* **Sent API calls are logged without their request headers** (2026-12-29): The entry that `admin_sent_notifications` returns for a sent API call notification no longer includes the request headers in `options`; it still has `to` and `request_type`, and one entry is still stored for every call. The request itself is sent with all its headers, as before. Entries stored before this change are not modified.
+  <br>_Deployed to: Staging (shared stack)._
 
 <h4 class="release-note release-note__fixed">FIXED</h4>
 
+* **User forms with `resource_owner: self` return 403 instead of a server error** (2026-12-21): A request to update a user through a User form with `resource_owner: self` (for example `PUT /api/users/:id`) used to fail with `503` when it came from a visitor who isn't signed in, or from a signed-in user targeting another user's id. Both cases now get `403 Forbidden`, which renders your Instance's custom 403 page if you have one, the same as forms for other resources with `resource_owner: self`. Signed-in users updating their own account are not affected.
+  <br>_Deployed to: Staging (private stacks)._
+* **Opening `/auth/failure` directly redirects to the homepage instead of returning a server error** (2026-12-22): `/auth/failure` is the [reserved URL](/developer-guide/reserved-names-and-defaults/reserved-urls) platformOS uses when a sign-in through an [identity provider](/developer-guide/identity-providers/identity-providers) fails. Visiting it directly, without a sign-in attempt, returned a server error. It now redirects to `/`, like a failed sign-in does. Sign-in through identity providers is not affected.
+  <br>_Deployed to: Staging (private stacks)._
